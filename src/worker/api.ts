@@ -1,0 +1,211 @@
+import type { AutoBid, CreateAuctionInput, PoolCriteria, RegisterInput } from '../shared/types';
+import { devAuthEnabled, identify, type Identity } from './auth';
+import type { UserRow } from './db';
+import { cryptoRng, type Rng } from './engine';
+import { HttpError, type Env } from './env';
+import { ensureSchema } from './schema';
+import * as svc from './services';
+
+type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
+
+interface Ctx {
+  req: Request;
+  env: Env;
+  db: D1Database;
+  params: string[];
+  ident: Identity | null;
+  user: UserRow;
+  now: string;
+  rng: Rng;
+  body: <T = Record<string, unknown>>() => Promise<T>;
+}
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  level: Level;
+  handler: (c: Ctx) => Promise<unknown>;
+}
+
+const routes: Route[] = [];
+const route = (method: string, path: string, level: Level, handler: Route['handler']) =>
+  routes.push({ method, pattern: new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), level, handler });
+
+const intParam = (c: Ctx, i = 0) => {
+  const n = Number(c.params[i]);
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'מזהה לא תקין');
+  return n;
+};
+const ok = { ok: true };
+
+// ---- public
+route('GET', '/api/config', 'public', async (c) => ({
+  firebase: { apiKey: c.env.FIREBASE_API_KEY, authDomain: c.env.FIREBASE_AUTH_DOMAIN, projectId: c.env.FIREBASE_PROJECT_ID },
+  devAuth: devAuthEnabled(c.req, c.env),
+}));
+
+// ---- signed in
+route('GET', '/api/me', 'unverified', async (c) =>
+  c.ident && !c.ident.emailVerified ? { emailVerified: false, me: null } : { emailVerified: true, me: await svc.toMe(c.db, c.user) },
+);
+route('GET', '/api/lists', 'identity', async (c) => svc.getLists(c.db));
+route('POST', '/api/register', 'identity', async (c) => {
+  await svc.register(c.db, c.user, await c.body<RegisterInput>(), c.now);
+  return ok;
+});
+
+// ---- active users
+route('GET', '/api/dashboard', 'active', async (c) => svc.dashboard(c.db, c.user, c.now));
+route('POST', '/api/auctions/:id/bid', 'active', async (c) => {
+  const { amount } = await c.body<{ amount: unknown }>();
+  await svc.placeBid(c.db, c.user, c.params[0], amount, c.now);
+  return svc.dashboard(c.db, c.user, c.now);
+});
+route('GET', '/api/history', 'active', async (c) => svc.history(c.db, c.user.id));
+route('GET', '/api/auto-bids', 'active', async (c) => svc.getAutoBids(c.db, c.user.id));
+route('PUT', '/api/auto-bids', 'active', async (c) => {
+  await svc.saveAutoBids(c.db, c.user.id, await c.body<AutoBid[]>());
+  return svc.getAutoBids(c.db, c.user.id);
+});
+
+// ---- duty officers and admins
+route('GET', '/api/admin/users', 'staff', async (c) => svc.adminUsers(c.db));
+route('POST', '/api/admin/users/:id/approve', 'staff', async (c) => {
+  const { exemptionDutyTypeIds } = await c.body<{ exemptionDutyTypeIds: unknown }>();
+  await svc.approveUser(c.db, intParam(c), exemptionDutyTypeIds, c.now);
+  return ok;
+});
+route('POST', '/api/admin/users/:id/reject', 'staff', async (c) => {
+  await svc.rejectUser(c.db, intParam(c));
+  return ok;
+});
+route('PATCH', '/api/admin/users/:id', 'staff', async (c) => {
+  await svc.updateUser(c.db, intParam(c), await c.body());
+  return ok;
+});
+route('POST', '/api/admin/users/:id/leave', 'staff', async (c) => {
+  await svc.leaveUser(c.db, c.user, intParam(c), c.now);
+  return ok;
+});
+route('POST', '/api/admin/users/:id/adjust', 'staff', async (c) => {
+  const { amount, note } = await c.body<{ amount: unknown; note: unknown }>();
+  await svc.adjustBalance(c.db, c.user, intParam(c), amount, note, c.now);
+  return ok;
+});
+route('POST', '/api/admin/users/:id/role', 'admin', async (c) => {
+  const { role } = await c.body<{ role: unknown }>();
+  await svc.setRole(c.db, intParam(c), role);
+  return ok;
+});
+
+route('POST', '/api/admin/lists', 'staff', async (c) => {
+  const { kind, value } = await c.body<{ kind: unknown; value: unknown }>();
+  await svc.addListValue(c.db, kind, value);
+  return svc.getLists(c.db);
+});
+route('DELETE', '/api/admin/lists/:id', 'staff', async (c) => {
+  await svc.deleteListValue(c.db, intParam(c));
+  return svc.getLists(c.db);
+});
+route('POST', '/api/admin/duty-types', 'staff', async (c) => {
+  await svc.addDutyType(c.db, await c.body());
+  return svc.getLists(c.db);
+});
+route('PATCH', '/api/admin/duty-types/:id', 'staff', async (c) => {
+  await svc.updateDutyType(c.db, intParam(c), await c.body());
+  return svc.getLists(c.db);
+});
+
+route('POST', '/api/admin/pool-preview', 'staff', async (c) => svc.poolPreview(c.db, await c.body<PoolCriteria>()));
+route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db, c.user));
+route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng));
+route('POST', '/api/admin/auctions/:id/pool', 'staff', async (c) => {
+  const { add, remove } = await c.body<{ add: unknown; remove: unknown }>();
+  await svc.editPool(c.db, c.params[0], add, remove, c.now);
+  return ok;
+});
+route('POST', '/api/admin/auctions/:id/close', 'staff', async (c) => {
+  await svc.closeAuction(c.db, c.params[0], c.now, c.rng, { early: true, actorId: c.user.id });
+  return ok;
+});
+route('POST', '/api/admin/auctions/:id/cancel', 'staff', async (c) => {
+  await svc.cancelAuction(c.db, c.params[0], c.now);
+  return ok;
+});
+route('POST', '/api/admin/auctions/:id/void', 'staff', async (c) => {
+  const { note } = await c.body<{ note: unknown }>();
+  await svc.voidAuction(c.db, c.user, c.params[0], note, c.now);
+  return ok;
+});
+
+route('GET', '/api/admin/analytics', 'staff', async (c) => svc.analytics(c.db));
+route('GET', '/api/admin/ledger', 'staff', async (c) => svc.allLedger(c.db));
+route('GET', '/api/admin/export/ledger.csv', 'staff', async (c) => csvResponse(await svc.ledgerCsv(c.db), 'ledger.csv'));
+route('GET', '/api/admin/export/users.csv', 'staff', async (c) => csvResponse(await svc.usersCsv(c.db), 'users.csv'));
+
+function csvResponse(body: string, name: string): Response {
+  return new Response(body, {
+    headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${name}"` },
+  });
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+export async function handleApi(req: Request, env: Env, opts: { now?: string; rng?: Rng } = {}): Promise<Response> {
+  const url = new URL(req.url);
+  const match = routes
+    .map((r) => ({ r, m: req.method === r.method ? url.pathname.match(r.pattern) : null }))
+    .find((x) => x.m);
+  if (!match || !match.m) return json({ error: 'לא נמצא' }, 404);
+  const { r, m } = match;
+
+  try {
+    await ensureSchema(env.DB);
+    const now = opts.now ?? new Date().toISOString();
+    const ctx: Ctx = {
+      req,
+      env,
+      db: env.DB,
+      params: m.slice(1).map(decodeURIComponent),
+      ident: null,
+      user: null as unknown as UserRow,
+      now,
+      rng: opts.rng ?? cryptoRng,
+      body: async <T>() => {
+        try {
+          return (await req.json()) as T;
+        } catch {
+          throw new HttpError(400, 'גוף הבקשה לא תקין');
+        }
+      },
+    };
+
+    if (r.level !== 'public') {
+      const ident = await identify(req, env);
+      if (!ident) throw new HttpError(401, 'צריך להתחבר');
+      ctx.ident = ident;
+      if (!ident.emailVerified) {
+        if (r.level !== 'unverified') throw new HttpError(403, 'צריך לאמת את כתובת המייל');
+      } else {
+        ctx.user = await svc.loadOrCreateUser(env, ident, now);
+        const u = ctx.user;
+        const active = u.status === 'active';
+        if (r.level === 'active' && !active) throw new HttpError(403, 'החשבון עדיין לא אושר');
+        if (r.level === 'staff' && !(active && (u.role === 'officer' || u.role === 'admin'))) throw new HttpError(403, 'אין הרשאה');
+        if (r.level === 'admin' && !(active && u.role === 'admin')) throw new HttpError(403, 'רק מנהל יכול לעשות את זה');
+      }
+    }
+
+    const result = await r.handler(ctx);
+    return result instanceof Response ? result : json(result);
+  } catch (err) {
+    if (err instanceof HttpError) return json({ error: err.message }, err.status);
+    console.error(err);
+    return json({ error: 'שגיאה בשרת' }, 500);
+  }
+}

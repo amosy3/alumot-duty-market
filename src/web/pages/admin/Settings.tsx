@@ -1,0 +1,164 @@
+import { useEffect, useState } from 'react';
+import type { DutyType, ListItem, ListKind, Lists } from '../../../shared/types';
+import { api } from '../../api';
+import { Button, Card, ErrorBox, Input, Loading, PageTitle, Section, Switch, useAction } from '../../ui';
+
+export function AdminSettings() {
+  const [lists, setLists] = useState<Lists | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<Lists>('GET', '/api/lists')
+      .then(setLists)
+      .catch((e) => setError(e.message));
+  }, []);
+  if (!lists) return error ? <ErrorBox error={error} /> : <Loading />;
+
+  return (
+    <div className="space-y-8">
+      <PageTitle>הגדרות</PageTitle>
+      <Section title="רשימות מערכת">
+        <p className="-mt-2 text-sm text-gray-500">הערכים המותרים לכל שדה. משתמשים בוחרים רק מתוכם.</p>
+        <div className="grid gap-4 md:grid-cols-3">
+          <ListCard title="ענף" kind="branch" items={lists.branches} onChange={setLists} />
+          <ListCard title="דרגה" kind="rank" items={lists.ranks} onChange={setLists} />
+          <ListCard title="סטטוס שירות" kind="service_status" items={lists.statuses} onChange={setLists} />
+        </div>
+      </Section>
+      <Section title="סוגי תורנויות">
+        <p className="-mt-2 text-sm text-gray-500">
+          מחיר הפתיחה משמש כשאין מספיק היסטוריה: במכרז בלי הצעות ובשיבוץ כפוי, עד שיש שלושה מכרזים מהסוג שנסגרו עם הצעות.
+        </p>
+        <DutyTypes types={lists.dutyTypes} onChange={setLists} />
+      </Section>
+    </div>
+  );
+}
+
+function ListCard({ title, kind, items, onChange }: { title: string; kind: ListKind; items: ListItem[]; onChange: (l: Lists) => void }) {
+  const [value, setValue] = useState('');
+  const { busy, run } = useAction();
+  const add = () =>
+    run('add', async () => {
+      onChange(await api<Lists>('POST', '/api/admin/lists', { kind, value }));
+      setValue('');
+    });
+  return (
+    <Card className="space-y-3">
+      <h3 className="font-semibold">{title}</h3>
+      <div className="flex flex-wrap gap-2">
+        {items.map((i) => (
+          <span key={i.id} className="inline-flex items-center gap-1 rounded-full bg-gray-100 py-1 pe-1 ps-3 text-sm">
+            {i.value}
+            <button
+              aria-label={`מחיקת ${i.value}`}
+              className="rounded-full px-1.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700"
+              onClick={() =>
+                confirm(`למחוק את "${i.value}"? מי שכבר רשום עם הערך הזה ישמור עליו.`) &&
+                void run('del', async () => onChange(await api<Lists>('DELETE', `/api/admin/lists/${i.id}`)))
+              }
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (value.trim()) void add();
+        }}
+      >
+        <Input value={value} placeholder={`הוסף ${title}`} maxLength={80} onChange={(e) => setValue(e.target.value)} />
+        <Button type="submit" kind="secondary" busy={busy === 'add'}>
+          הוסף
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+function DutyTypes({ types, onChange }: { types: DutyType[]; onChange: (l: Lists) => void }) {
+  const [drafts, setDrafts] = useState<Record<number, { name: string; price: string }>>({});
+  const [newName, setNewName] = useState('');
+  const [newPrice, setNewPrice] = useState('');
+  const { busy, run } = useAction();
+  const draft = (t: DutyType) => drafts[t.id] ?? { name: t.name, price: t.openingPrice === null ? '' : String(t.openingPrice) };
+  const dirty = (t: DutyType) => {
+    const d = draft(t);
+    return d.name !== t.name || d.price !== (t.openingPrice === null ? '' : String(t.openingPrice));
+  };
+
+  return (
+    <Card className="space-y-2">
+      <div className="hidden grid-cols-[1fr_8rem_9rem_6rem] gap-3 px-1 text-sm text-gray-500 sm:grid">
+        <span>שם</span>
+        <span>מחיר פתיחה</span>
+        <span>פעיל</span>
+        <span />
+      </div>
+      {types.map((t) => {
+        const d = draft(t);
+        return (
+          <div key={t.id} className="grid grid-cols-2 items-center gap-3 border-b border-gray-100 py-2 sm:grid-cols-[1fr_8rem_9rem_6rem]">
+            <Input className="col-span-2 sm:col-span-1" value={d.name} onChange={(e) => setDrafts({ ...drafts, [t.id]: { ...d, name: e.target.value } })} />
+            <Input
+              type="number"
+              min={0}
+              step={1}
+              placeholder="חסר"
+              className={d.price === '' ? 'border-amber-400' : ''}
+              value={d.price}
+              onChange={(e) => setDrafts({ ...drafts, [t.id]: { ...d, price: e.target.value } })}
+            />
+            <Switch
+              checked={t.active}
+              label={t.active ? 'פעיל' : 'לא פעיל'}
+              onChange={(v) => void run(`active-${t.id}`, async () => onChange(await api<Lists>('PATCH', `/api/admin/duty-types/${t.id}`, { active: v })))}
+            />
+            <Button
+              kind="secondary"
+              disabled={!dirty(t)}
+              busy={busy === `save-${t.id}`}
+              onClick={() =>
+                void run(
+                  `save-${t.id}`,
+                  async () => {
+                    onChange(await api<Lists>('PATCH', `/api/admin/duty-types/${t.id}`, { name: d.name, openingPrice: d.price === '' ? null : Number(d.price) }));
+                    const { [t.id]: _, ...rest } = drafts;
+                    setDrafts(rest);
+                  },
+                  'נשמר',
+                )
+              }
+            >
+              שמירה
+            </Button>
+          </div>
+        );
+      })}
+      <form
+        className="grid grid-cols-2 items-center gap-3 pt-2 sm:grid-cols-[1fr_8rem_9rem_6rem]"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(
+            'add',
+            async () => {
+              onChange(await api<Lists>('POST', '/api/admin/duty-types', { name: newName, openingPrice: newPrice === '' ? null : Number(newPrice) }));
+              setNewName('');
+              setNewPrice('');
+            },
+            'נוסף סוג תורנות',
+          );
+        }}
+      >
+        <Input className="col-span-2 sm:col-span-1" required placeholder="סוג תורנות חדש" value={newName} onChange={(e) => setNewName(e.target.value)} />
+        <Input type="number" min={0} step={1} placeholder="מחיר פתיחה" value={newPrice} onChange={(e) => setNewPrice(e.target.value)} />
+        <span />
+        <Button type="submit" busy={busy === 'add'}>
+          הוסף
+        </Button>
+      </form>
+    </Card>
+  );
+}

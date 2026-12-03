@@ -1,0 +1,255 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ClosedAuctionView, Dashboard as DashboardData, OpenAuctionView } from '../../shared/types';
+import { api } from '../api';
+import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, METHOD_LABEL } from '../format';
+import { Badge, Button, Card, Empty, ErrorBox, Input, Loading, Section, useAction } from '../ui';
+
+const POLL_MS = 30_000;
+
+export function Dashboard({ onBalanceChange }: { onBalanceChange: () => Promise<void> }) {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [skew, setSkew] = useState(0);
+  const [, setTick] = useState(0);
+  const lastBalance = useRef<number | null>(null);
+
+  const accept = useCallback(
+    (d: DashboardData) => {
+      setData(d);
+      setError(null);
+      setSkew(Date.parse(d.serverTime) - Date.now());
+      if (lastBalance.current !== null && lastBalance.current !== d.me.balance) void onBalanceChange();
+      lastBalance.current = d.me.balance;
+    },
+    [onBalanceChange],
+  );
+
+  const load = useCallback(async () => {
+    try {
+      accept(await api<DashboardData>('GET', '/api/dashboard'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'שגיאה');
+    }
+  }, [accept]);
+
+  // The lowest bid refreshes every 30 seconds while the page is visible.
+  useEffect(() => {
+    void load();
+    const poll = setInterval(() => document.visibilityState === 'visible' && void load(), POLL_MS);
+    const clock = setInterval(() => setTick((t) => t + 1), 15_000);
+    const onVisible = () => document.visibilityState === 'visible' && void load();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(poll);
+      clearInterval(clock);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [load]);
+
+  if (!data) return error ? <ErrorBox error={error} /> : <Loading />;
+  const now = Date.now() + skew;
+  const bankrupt = data.me.bankruptSince !== null;
+
+  return (
+    <div className="space-y-8">
+      <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-stretch">
+        <div className={`relative overflow-hidden rounded-2xl p-5 text-white shadow-sm ${bankrupt ? 'bg-red-600' : 'bg-gradient-to-l from-emerald-500 to-emerald-700'}`}>
+          <p className="text-sm opacity-90">היתרה שלי</p>
+          <p className="mt-1 text-4xl font-bold">
+            {fmtNum(data.me.balance)} <span className="text-lg font-normal opacity-90">שיבולים</span>
+          </p>
+          <p className="mt-2 text-sm opacity-90">
+            {bankrupt
+              ? 'היתרה שלך 0 ומטה. במכרז הבא שאתה בפוטנציאל שלו תשובץ אוטומטית, ותקבל עליו שיבולים.'
+              : data.open.length
+                ? 'יש מכרזים פתוחים שאתה יכול להגיש בהם הצעה'
+                : 'אין כרגע מכרזים פתוחים בשבילך'}
+          </p>
+        </div>
+        {error && <ErrorBox error={`לא הצלחתי לרענן: ${error}`} />}
+      </div>
+
+      <Section title="מכרזים פתוחים">
+        {data.open.length === 0 ? (
+          <Empty>אין כרגע מכרזים פתוחים שאתה בפוטנציאל שלהם.</Empty>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {data.open.map((a) => (
+              <OpenAuctionCard key={a.id} a={a} now={now} onUpdate={accept} />
+            ))}
+          </div>
+        )}
+      </Section>
+
+      {data.myDuties.length > 0 && (
+        <Section title="התורנויות שלי">
+          <div className="grid gap-3 md:grid-cols-2">
+            {data.myDuties.map((a) => (
+              <Card key={a.id} className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="font-semibold">{a.title}</p>
+                  <p className="text-sm text-gray-500">{fmtRange(a.dutyStart, a.dutyEnd) || 'ללא מועד'}</p>
+                </div>
+                <Badge tone="green">+{fmtNum(a.price)} שיבולים</Badge>
+              </Card>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      <Section title="מכרזים שנסגרו">
+        {data.recent.length === 0 ? (
+          <Empty>עוד לא נסגרו מכרזים.</Empty>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {data.recent.map((a) => (
+              <ClosedCard key={a.id} a={a} />
+            ))}
+          </div>
+        )}
+      </Section>
+    </div>
+  );
+}
+
+function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number; onUpdate: (d: DashboardData) => void }) {
+  const [amount, setAmount] = useState('');
+  const { busy, run } = useAction();
+  const msLeft = Date.parse(a.deadline) - now;
+  const closed = msLeft <= 0;
+  const value = amount === '' ? null : Number(amount);
+  const tooHigh = value !== null && a.myBid !== null && value >= a.myBid;
+  const invalid = value === null || !Number.isInteger(value) || value < 0 || tooHigh;
+  const payers = a.poolSize - 1;
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (invalid) return;
+    void run(
+      'bid',
+      async () => {
+        onUpdate(await api<DashboardData>('POST', `/api/auctions/${a.id}/bid`, { amount: value }));
+        setAmount('');
+      },
+      'ההצעה נקלטה',
+    );
+  };
+
+  return (
+    <Card className="space-y-4">
+      <div className="space-y-1">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="text-lg font-semibold">{a.title}</h3>
+          <Badge tone={closed ? 'gray' : msLeft < 3600_000 ? 'amber' : 'blue'}>{closed ? 'בסגירה' : `נסגר בעוד ${fmtCountdown(msLeft)}`}</Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
+          <Badge>{a.dutyTypeName}</Badge>
+          {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
+        </div>
+        {a.description && <p className="whitespace-pre-line text-sm text-gray-600">{a.description}</p>}
+        <p className="text-xs text-gray-400">מועד אחרון: {fmtDateTime(a.deadline)}</p>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2 rounded-xl bg-gray-50 p-3 text-center">
+        <div>
+          <p className="text-xs text-gray-500">ההצעה הנמוכה כרגע</p>
+          <p className="text-2xl font-bold text-emerald-700">{a.lowest === null ? '—' : fmtNum(a.lowest)}</p>
+        </div>
+        <div>
+          <p className="text-xs text-gray-500">ההצעה שלי</p>
+          <p className="text-2xl font-bold">{a.myBid === null ? '—' : fmtNum(a.myBid)}</p>
+          {a.mySource === 'auto' && <p className="text-[11px] text-gray-500">אוטומטית</p>}
+        </div>
+        <div>
+          <p className="text-xs text-gray-500">בפוטנציאל</p>
+          <p className="text-2xl font-bold">{a.poolSize}</p>
+          <p className="text-[11px] text-gray-500">{a.bidCount} הגישו</p>
+        </div>
+      </div>
+
+      {a.myBid !== null && (
+        <p className="text-sm">
+          {a.tied ? (
+            <Badge tone="amber" wrap>
+              שוויון במקום הראשון: בשוויון זוכה מי שביצע פחות תורנויות
+            </Badge>
+          ) : a.leading ? (
+            <Badge tone="green">אתה מוביל כרגע</Badge>
+          ) : (
+            <Badge>מישהו הציע פחות ממך</Badge>
+          )}
+        </p>
+      )}
+
+      {!closed && (
+        <form onSubmit={submit} className="space-y-2">
+          <div className="flex gap-2">
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              step={1}
+              max={a.myBid === null ? undefined : a.myBid - 1}
+              placeholder={a.myBid === null ? 'כמה שיבולים תרצה לקבל?' : `פחות מ-${a.myBid}`}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              className="flex-1"
+            />
+            <Button type="submit" disabled={invalid || (a.myBid !== null && a.myBid === 0)} busy={busy === 'bid'}>
+              {a.myBid === null ? 'הגש הצעה' : 'הורד הצעה'}
+            </Button>
+          </div>
+          <p className="text-xs text-gray-500">
+            {tooHigh
+              ? 'אפשר רק להוריד הצעה, לא להעלות.'
+              : value !== null && !invalid && payers > 0
+                ? `אם תזכה ב-${fmtNum(value)}, כל אחד מ-${payers} האחרים ישלם כ-${fmtNum(Math.round((value / payers) * 100) / 100)}.`
+                : 'מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. אפשר רק להוריד.'}
+          </p>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+export function ClosedCard({ a }: { a: ClosedAuctionView }) {
+  const status =
+    a.status === 'void' ? (
+      <Badge tone="red">התוצאה בוטלה</Badge>
+    ) : a.status === 'cancelled' ? (
+      <Badge>בוטל</Badge>
+    ) : (
+      <Badge>סגור</Badge>
+    );
+  return (
+    <Card className="flex flex-col gap-2">
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="font-semibold">{a.title}</h3>
+        {status}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
+        <Badge>{a.dutyTypeName}</Badge>
+        {a.dutyStart && <span>{fmtRange(a.dutyStart, a.dutyEnd)}</span>}
+      </div>
+      {a.description && <p className="line-clamp-3 text-sm text-gray-600">{a.description}</p>}
+      <div className="mt-auto border-t border-gray-100 pt-2 text-sm">
+        {a.status === 'cancelled' ? (
+          <p className="text-gray-500">{a.note ?? 'המכרז בוטל'}</p>
+        ) : (
+          <>
+            <p>
+              <span className="text-gray-500">זוכה: </span>
+              <span className={`font-semibold ${a.status === 'void' ? 'line-through' : ''}`}>{a.winnerName ?? '—'}</span>
+            </p>
+            <p className="text-gray-500">
+              מחיר זכייה: {fmtNum(a.price)} שיבולים
+              {a.method && a.method !== 'auction' && ` (${METHOD_LABEL[a.method]})`}
+              {a.method === 'auction' && ` · ${a.bidCount} הצעות`}
+            </p>
+            {a.status === 'void' && a.note && <p className="text-xs text-red-600">{a.note}</p>}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}

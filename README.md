@@ -1,0 +1,60 @@
+# שוק התורנויות · אלומות
+
+מערכת מכרזים לחלוקת תורנויות, במטבע "שיבולים". האפיון המלא נמצא במסמך "שוק התורנויות – אפיון מערכת".
+
+## ממה זה בנוי
+
+| חלק | איפה | מה |
+| --- | --- | --- |
+| אתר | `src/web` | React + Tailwind, עברית מימין לשמאל, מותאם לטלפון |
+| שרת | `src/worker` | Cloudflare Worker: כל הלוגיקה, ההרשאות וסגירת המכרזים |
+| חוקי המכרז | `src/worker/engine.ts` | הזוכה, שוויון, חלוקת התשלום, שיבוץ כפוי, מחיר ייחוס. בלי גישה למסד, עם בדיקות |
+| מסד נתונים | `src/worker/schema.ts` | Cloudflare D1. הטבלאות נוצרות לבד בהפעלה הראשונה |
+| התחברות | Firebase Authentication | Google או אימייל וסיסמה |
+| בדיקות | `test/` | חוקי המכרז, ותרחישים מלאים מול מסד מקומי |
+
+הכול רץ על התוכניות החינמיות של Cloudflare ו-Firebase.
+
+## הקמה (פעם אחת)
+
+### 1. Firebase
+
+1. ב-[console.firebase.google.com](https://console.firebase.google.com) יוצרים פרויקט.
+2. **Authentication → Sign-in method**: מפעילים **Email/Password** ו-**Google**.
+3. הערכים של הפרויקט (`apiKey`, `authDomain`, `projectId`) וכתובת המנהל הראשון (`ADMIN_EMAILS`) כבר נמצאים ב-`wrangler.jsonc` תחת `vars`.
+
+### 2. Cloudflare
+
+1. ב-[dash.cloudflare.com](https://dash.cloudflare.com): **Workers & Pages → Create → Import a repository** ובוחרים את המאגר הזה.
+2. שם ה-Worker חייב להיות `alumot-duty-market`, כמו ב-`wrangler.jsonc`.
+3. Build command: `npm run build`. Deploy command: `npx wrangler deploy` (ברירת המחדל).
+4. הפריסה הראשונה יוצרת את מסד הנתונים ומשימה מתוזמנת שסוגרת מכרזים כל 5 דקות.
+
+### 3. חיבור בין השניים
+
+כתובת האתר תהיה בערך `https://alumot-duty-market.<שם-החשבון>.workers.dev`. מוסיפים אותה ב-Firebase:
+**Authentication → Settings → Authorized domains**.
+
+### 4. כניסה ראשונה
+
+נכנסים עם הכתובת שב-`ADMIN_EMAILS` וממלאים את טופס ההצטרפות. המנהל הראשון מאושר אוטומטית. במסך **הגדרות** קובעים מחיר פתיחה לכל סוג תורנות, ואז אפשר לשלוח לכולם את הקישור.
+
+מכאן כל `git push` למאגר מעלה גרסה חדשה לבד.
+
+## פיתוח מקומי
+
+```bash
+npm install
+cp .dev.vars.example .dev.vars   # כניסה מקומית עם אימייל בלבד, בלי Firebase
+npm run dev                      # http://localhost:8787
+npm test                         # כל הבדיקות
+npm run typecheck
+```
+
+`DEV_AUTH` עובד רק על localhost, ואסור להגדיר אותו בשרת האמיתי.
+
+## גיבוי ונתונים
+
+- D1 שומר שחזור לכל נקודה ב-7 הימים האחרונים: `npx wrangler d1 time-travel restore alumot-duty-market --timestamp=...`
+- ייצוא של יומן התנועות והמשתמשים ל-CSV: במסכי **אנליטיקה** ו**משתמשים**.
+- כל יתרה היא סכום התנועות שלה בטבלה `ledger`, ואין דרך לשנות יתרה בלי רישום.

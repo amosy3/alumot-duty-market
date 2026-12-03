@@ -1,0 +1,21 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Rubik', system-ui, 'Segoe UI', Arial, sans-serif;
+}
+
+html,
+body {
+  background: #f6f7f9;
+  color: #1f2937;
+}
+
+input[type='number']::-webkit-inner-spin-button {
+  opacity: 1;
+}
+
+/* Datetime inputs read left-to-right even on a right-to-left page. */
+input[type='datetime-local'] {
+  direction: ltr;
+  text-align: right;
+}

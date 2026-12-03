@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { AdminUser, Lists, Me, Role } from '../../../shared/types';
+import { api, download } from '../../api';
+import { fmtNum, ROLE_LABEL, STATUS_LABEL } from '../../format';
+import { Badge, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Section, Select, useAction } from '../../ui';
+
+export function AdminUsers({ me }: { me: Me }) {
+  const [users, setUsers] = useState<AdminUser[] | null>(null);
+  const [lists, setLists] = useState<Lists | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<AdminUser | null>(null);
+  const [adjusting, setAdjusting] = useState<AdminUser | null>(null);
+  const [filter, setFilter] = useState('');
+  const { busy, run } = useAction();
+
+  const load = useCallback(async () => {
+    try {
+      const [u, l] = await Promise.all([api<AdminUser[]>('GET', '/api/admin/users'), api<Lists>('GET', '/api/lists')]);
+      setUsers(u);
+      setLists(l);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'שגיאה');
+    }
+  }, []);
+  useEffect(() => void load(), [load]);
+
+  if (!users || !lists) return error ? <ErrorBox error={error} /> : <Loading />;
+  const typeName = (id: number) => lists.dutyTypes.find((d) => d.id === id)?.name ?? '';
+  const pending = users.filter((u) => u.status === 'pending');
+  const q = filter.trim();
+  const others = users.filter((u) => u.status !== 'pending' && (!q || `${u.fullName} ${u.email} ${u.branch ?? ''}`.includes(q)));
+  const isAdmin = me.role === 'admin';
+
+  const post = (key: string, path: string, body: unknown, msg: string) =>
+    run(
+      key,
+      async () => {
+        await api('POST', path, body);
+        await load();
+      },
+      msg,
+    );
+
+  return (
+    <div className="space-y-8">
+      <PageTitle
+        action={
+          <Button kind="secondary" busy={busy === 'csv'} onClick={() => void run('csv', () => download('/api/admin/export/users.csv', 'users.csv'))}>
+            ייצוא ל-CSV
+          </Button>
+        }
+      >
+        משתמשים
+      </PageTitle>
+
+      <Section title={`ממתינים לאישור (${pending.length})`}>
+        {pending.length === 0 ? (
+          <Empty>אין בקשות חדשות.</Empty>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {pending.map((u) => (
+              <PendingCard
+                key={u.id}
+                u={u}
+                typeName={typeName}
+                busy={busy}
+                onApprove={(ex) => void post(`approve-${u.id}`, `/api/admin/users/${u.id}/approve`, { exemptionDutyTypeIds: ex }, `${u.fullName} אושר וקיבל 100 שיבולים`)}
+                onReject={() => confirm(`לדחות את ${u.fullName}?`) && void post(`reject-${u.id}`, `/api/admin/users/${u.id}/reject`, {}, 'הבקשה נדחתה')}
+              />
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <Section title="כל המשתמשים" action={<Input placeholder="חיפוש" className="max-w-48" value={filter} onChange={(e) => setFilter(e.target.value)} />}>
+        <Card className="overflow-x-auto p-0 sm:p-0">
+          <table className="w-full min-w-[860px] text-sm">
+            <thead className="bg-gray-50 text-gray-500">
+              <tr>
+                {['שם', 'ענף', 'דרגה', 'סטטוס שירות', 'פטורים', 'יתרה', 'תורנויות', 'הרשאה', ''].map((h) => (
+                  <th key={h} className="px-3 py-2 text-start font-medium">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {others.map((u) => (
+                <tr key={u.id} className={u.status !== 'active' ? 'text-gray-400' : ''}>
+                  <td className="px-3 py-2">
+                    <p className="font-medium">{u.fullName}</p>
+                    <p className="text-xs text-gray-400" dir="ltr">
+                      {u.email}
+                    </p>
+                    {u.status !== 'active' && <Badge>{STATUS_LABEL[u.status]}</Badge>}
+                  </td>
+                  <td className="px-3 py-2">{u.branch}</td>
+                  <td className="px-3 py-2">{u.rank}</td>
+                  <td className="px-3 py-2">{u.serviceStatus}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex flex-wrap gap-1">
+                      {u.exemptions.map((e) => (
+                        <Badge key={e.dutyTypeId} tone={e.status === 'approved' ? 'gray' : 'amber'}>
+                          {typeName(e.dutyTypeId)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </td>
+                  <td className={`px-3 py-2 font-semibold ${u.bankruptSince ? 'text-red-600' : ''}`}>{fmtNum(u.balance)}</td>
+                  <td className="px-3 py-2">{u.duties}</td>
+                  <td className="px-3 py-2">
+                    {isAdmin && u.status === 'active' ? (
+                      <Select
+                        value={u.role}
+                        options={(Object.keys(ROLE_LABEL) as Role[]).map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
+                        onChange={(e) => void post(`role-${u.id}`, `/api/admin/users/${u.id}/role`, { role: e.target.value }, 'ההרשאה עודכנה')}
+                        className="min-w-40"
+                      />
+                    ) : (
+                      ROLE_LABEL[u.role]
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    {u.status === 'active' && (
+                      <div className="flex gap-1">
+                        <Button kind="ghost" onClick={() => setEditing(u)}>
+                          עריכה
+                        </Button>
+                        <Button kind="ghost" onClick={() => setAdjusting(u)}>
+                          תיקון יתרה
+                        </Button>
+                        <Button
+                          kind="ghost"
+                          className="text-red-600"
+                          onClick={() =>
+                            confirm(`לסמן את ${u.fullName} כעוזב? היתרה (${fmtNum(u.balance)}) תחזור לבנק והוא יוסר ממכרזים פתוחים.`) &&
+                            void post(`leave-${u.id}`, `/api/admin/users/${u.id}/leave`, {}, 'סומן כעוזב')
+                          }
+                        >
+                          עזיבה
+                        </Button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+        {!isAdmin && <p className="text-xs text-gray-500">רק מנהל יכול לשנות הרשאות.</p>}
+      </Section>
+
+      {editing && <EditUser u={editing} lists={lists} onClose={() => setEditing(null)} onSaved={load} />}
+      {adjusting && <AdjustBalance u={adjusting} onClose={() => setAdjusting(null)} onSaved={load} />}
+    </div>
+  );
+}
+
+function PendingCard({
+  u,
+  typeName,
+  busy,
+  onApprove,
+  onReject,
+}: {
+  u: AdminUser;
+  typeName: (id: number) => string;
+  busy: string | null;
+  onApprove: (exemptions: number[]) => void;
+  onReject: () => void;
+}) {
+  const [ex, setEx] = useState<number[]>(u.exemptions.map((e) => e.dutyTypeId));
+  return (
+    <Card className="space-y-3">
+      <div>
+        <p className="font-semibold">{u.fullName}</p>
+        <p className="text-sm text-gray-500" dir="ltr">
+          {u.email}
+        </p>
+        <p className="text-sm text-gray-600">{[u.branch, u.rank, u.serviceStatus].join(' · ')}</p>
+      </div>
+      {u.exemptions.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-sm text-gray-500">ביקש פטור מ: (סמן מה מאושר)</p>
+          <div className="flex flex-wrap gap-2">
+            {u.exemptions.map((e) => (
+              <Chip key={e.dutyTypeId} selected={ex.includes(e.dutyTypeId)} onClick={() => setEx(ex.includes(e.dutyTypeId) ? ex.filter((x) => x !== e.dutyTypeId) : [...ex, e.dutyTypeId])}>
+                {typeName(e.dutyTypeId)}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="flex gap-2">
+        <Button busy={busy === `approve-${u.id}`} onClick={() => onApprove(ex)}>
+          אישור
+        </Button>
+        <Button kind="danger" busy={busy === `reject-${u.id}`} onClick={onReject}>
+          דחייה
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [fullName, setFullName] = useState(u.fullName);
+  const [branch, setBranch] = useState(u.branch ?? '');
+  const [rank, setRank] = useState(u.rank ?? '');
+  const [serviceStatus, setServiceStatus] = useState(u.serviceStatus ?? '');
+  const [ex, setEx] = useState<number[]>(u.exemptions.filter((e) => e.status === 'approved').map((e) => e.dutyTypeId));
+  const { busy, run } = useAction();
+  const opts = (items: { value: string }[]) => items.map((i) => ({ value: i.value, label: i.value }));
+  return (
+    <Modal title={`עריכה: ${u.fullName}`} onClose={onClose}>
+      <div className="space-y-4">
+        <Field label="שם מלא">
+          <Input value={fullName} onChange={(e) => setFullName(e.target.value)} />
+        </Field>
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="ענף">
+            <Select options={opts(lists.branches)} value={branch} onChange={(e) => setBranch(e.target.value)} />
+          </Field>
+          <Field label="דרגה">
+            <Select options={opts(lists.ranks)} value={rank} onChange={(e) => setRank(e.target.value)} />
+          </Field>
+          <Field label="סטטוס שירות">
+            <Select options={opts(lists.statuses)} value={serviceStatus} onChange={(e) => setServiceStatus(e.target.value)} />
+          </Field>
+        </div>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-gray-700">פטורים מאושרים</p>
+          <div className="flex flex-wrap gap-2">
+            {lists.dutyTypes.map((d) => (
+              <Chip key={d.id} selected={ex.includes(d.id)} onClick={() => setEx(ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id])}>
+                {d.name}
+              </Chip>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500">שינוי כאן משפיע על מכרזים חדשים בלבד.</p>
+        </div>
+        <Button
+          busy={busy === 'save'}
+          onClick={() =>
+            void run(
+              'save',
+              async () => {
+                await api('PATCH', `/api/admin/users/${u.id}`, { fullName, branch, rank, serviceStatus, exemptionDutyTypeIds: ex });
+                await onSaved();
+                onClose();
+              },
+              'נשמר',
+            )
+          }
+        >
+          שמירה
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+function AdjustBalance({ u, onClose, onSaved }: { u: AdminUser; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
+  const { busy, run } = useAction();
+  const value = Number(amount);
+  return (
+    <Modal title={`תיקון יתרה: ${u.fullName}`} onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-gray-600">יתרה נוכחית: {fmtNum(u.balance)}. התיקון נרשם ביומן עם השם שלך והסיבה.</p>
+        <Field label="סכום" hint="חיובי מוסיף, שלילי מוריד">
+          <Input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <Field label="סיבה (חובה)">
+          <Input value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        <Button
+          busy={busy === 'save'}
+          disabled={!amount || !value || !note.trim()}
+          onClick={() =>
+            void run(
+              'save',
+              async () => {
+                await api('POST', `/api/admin/users/${u.id}/adjust`, { amount: value, note });
+                await onSaved();
+                onClose();
+              },
+              'היתרה עודכנה',
+            )
+          }
+        >
+          אישור התיקון
+        </Button>
+      </div>
+    </Modal>
+  );
+}

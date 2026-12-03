@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "alumot-duty-market",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // No database_id on purpose: the first `wrangler deploy` creates the database.
+  // The Worker creates its own tables on first use (src/worker/schema.ts).
+  "d1_databases": [{ "binding": "DB", "database_name": "alumot-duty-market" }],
+  // Closes auctions whose deadline has passed.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  // Public values only. The Firebase web config is not secret.
+  "vars": {
+    "FIREBASE_PROJECT_ID": "alumot-duty-market",
+    "FIREBASE_API_KEY": "AIzaSyBKf5K42EphHtvMRW4uh2XQex88WyCqFE0",
+    "FIREBASE_AUTH_DOMAIN": "alumot-duty-market.firebaseapp.com",
+    // Comma-separated. These addresses become admins on their first login.
+    "ADMIN_EMAILS": "amosy3@gmail.com"
+  },
+  "observability": { "enabled": true }
+}

@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development only. Never set DEV_AUTH in production.
+# With DEV_AUTH=1 the local server accepts a typed email instead of a real login.
+DEV_AUTH=1
+ADMIN_EMAILS=admin@example.com
