@@ -36,8 +36,9 @@ export function Profile({ me }: { me: Me }) {
           </dl>
           <div className="mt-4 space-y-2 border-t border-gray-100 pt-4">
             <p className="text-sm text-gray-500">פטורים</p>
+            {me.exemptionNote && <p className="whitespace-pre-line text-sm">{me.exemptionNote}</p>}
             <div className="flex flex-wrap gap-2">
-              {me.exemptions.length === 0 && <span className="text-sm text-gray-400">אין</span>}
+              {me.exemptions.length === 0 && !me.exemptionNote && <span className="text-sm text-gray-400">אין</span>}
               {me.exemptions.map((e) => (
                 <Badge key={e.dutyTypeId} tone={e.status === 'approved' ? 'green' : 'amber'}>
                   {typeName(e.dutyTypeId)}

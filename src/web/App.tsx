@@ -131,7 +131,7 @@ function Shell({ me, refreshMe }: { me: Me; refreshMe: () => Promise<void> }) {
           <a href="#/" className="flex items-center gap-2">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-lg text-white">✿</span>
             <span>
-              <span className="block font-bold leading-tight text-gray-900">שוק התורנויות</span>
+              <span className="block font-bold leading-tight text-gray-900">בורסת התורנויות</span>
               <span className="block text-xs leading-tight text-gray-500">אלומות</span>
             </span>
           </a>

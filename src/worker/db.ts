@@ -8,6 +8,7 @@ export interface UserRow {
   branch: string | null;
   rank: string | null;
   service_status: string | null;
+  exemption_note: string;
   role: Role;
   status: UserStatus;
   bankrupt_since: string | null;

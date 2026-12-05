@@ -44,6 +44,8 @@ export interface Me {
   balance: number;
   bankruptSince: string | null;
   exemptions: Exemption[];
+  /** What the person wrote about their exemptions when joining. */
+  exemptionNote: string;
 }
 
 export interface OpenAuctionView {
@@ -113,7 +115,7 @@ export interface RegisterInput {
   branch: string;
   rank: string;
   serviceStatus: string;
-  exemptionDutyTypeIds: number[];
+  exemptionNote: string;
 }
 
 // ---- Admin / duty officer ----
@@ -131,6 +133,7 @@ export interface AdminUser {
   bankruptSince: string | null;
   duties: number;
   exemptions: Exemption[];
+  exemptionNote: string;
   createdAt: string;
 }
 
@@ -165,23 +168,6 @@ export interface AdminAuction {
   createdAt: string;
   closedAt: string | null;
   note: string | null;
-}
-
-export interface PoolCriteria {
-  dutyTypeId: number;
-  branches: string[];
-  ranks: string[];
-  statuses: string[];
-}
-
-export interface PoolCandidate {
-  userId: number;
-  name: string;
-  branch: string | null;
-  rank: string | null;
-  serviceStatus: string | null;
-  bankrupt: boolean;
-  exempt: boolean;
 }
 
 export interface CreateAuctionInput {

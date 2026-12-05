@@ -42,13 +42,13 @@ const users = ['dana@test.com', 'yossi@test.com', 'noa@test.com', 'omer@test.com
 let lists: Lists;
 const ids: Record<string, number> = {};
 
-async function registerAs(email: string, name: string, exemptions: number[] = []) {
+async function registerAs(email: string, name: string, exemptionNote = '') {
   const r = await call(email, 'POST', '/api/register', {
     fullName: name,
     branch: lists.branches[0].value,
     rank: lists.ranks[2].value,
     serviceStatus: lists.statuses[0].value,
-    exemptionDutyTypeIds: exemptions,
+    exemptionNote,
   });
   expect(r.status).toBe(200);
   const me = await call<{ me: Me }>(email, 'GET', '/api/me');
@@ -77,7 +77,7 @@ describe('registration and approval', () => {
   });
 
   it('other users wait for approval and cannot use the app yet', async () => {
-    for (const [i, u] of users.entries()) await registerAs(u, `משתמש ${i + 1}`, i === 3 ? [lists.dutyTypes[2].id] : []);
+    for (const [i, u] of users.entries()) await registerAs(u, `משתמש ${i + 1}`, i === 3 ? 'פטור מעבודה פיזית ומשמירות לילה' : '');
     expect((await call<{ me: Me }>(users[0], 'GET', '/api/me')).data.me.status).toBe('pending');
     expect((await call(users[0], 'GET', '/api/dashboard')).status).toBe(403);
     expect((await call(users[0], 'GET', '/api/admin/users')).status).toBe(403);
@@ -89,9 +89,14 @@ describe('registration and approval', () => {
       branch: 'לא קיים',
       rank: lists.ranks[0].value,
       serviceStatus: lists.statuses[0].value,
-      exemptionDutyTypeIds: [],
+      exemptionNote: '',
     });
     expect(r.status).toBe(400);
+  });
+
+  it('staff see the free-text exemption and mark duty types on approval', async () => {
+    const pending = (await call<AdminUser[]>(ADMIN, 'GET', '/api/admin/users')).data.find((u) => u.id === ids[users[3]])!;
+    expect(pending).toMatchObject({ status: 'pending', exemptionNote: 'פטור מעבודה פיזית ומשמירות לילה', exemptions: [] });
   });
 
   it('approval grants 100 shibolim exactly once', async () => {
@@ -101,6 +106,16 @@ describe('registration and approval', () => {
     }
     expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[users[0]]}/approve`, { exemptionDutyTypeIds: [] })).status).toBe(409);
     for (const u of users) expect(await balanceOf(u)).toBe(100);
+    const me = (await call<{ me: Me }>(users[3], 'GET', '/api/me')).data.me;
+    expect(me.exemptions).toEqual([{ dutyTypeId: lists.dutyTypes[2].id, status: 'approved' }]);
+    expect(me.exemptionNote).toBe('פטור מעבודה פיזית ומשמירות לילה');
+  });
+
+  it('staff can edit the exemption text', async () => {
+    expect((await call(users[3], 'PATCH', `/api/admin/users/${ids[users[0]]}`, { exemptionNote: 'פטור משמירות' })).status).toBe(403);
+    expect((await call(ADMIN, 'PATCH', `/api/admin/users/${ids[users[0]]}`, { exemptionNote: 'פטור משמירות' })).status).toBe(200);
+    expect((await call<{ me: Me }>(users[0], 'GET', '/api/me')).data.me.exemptionNote).toBe('פטור משמירות');
+    await call(ADMIN, 'PATCH', `/api/admin/users/${ids[users[0]]}`, { exemptionNote: '' });
   });
 });
 

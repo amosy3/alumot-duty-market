@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AdminUser, Lists, Me, Role } from '../../../shared/types';
 import { api, download } from '../../api';
 import { fmtNum, ROLE_LABEL, STATUS_LABEL } from '../../format';
-import { Badge, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Section, Select, useAction } from '../../ui';
+import { Badge, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Section, Select, TextArea, useAction } from '../../ui';
 
 export function AdminUsers({ me }: { me: Me }) {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
@@ -62,7 +62,7 @@ export function AdminUsers({ me }: { me: Me }) {
               <PendingCard
                 key={u.id}
                 u={u}
-                typeName={typeName}
+                types={lists.dutyTypes.filter((d) => d.active)}
                 busy={busy}
                 onApprove={(ex) => void post(`approve-${u.id}`, `/api/admin/users/${u.id}/approve`, { exemptionDutyTypeIds: ex }, `${u.fullName} אושר וקיבל 100 שיבולים`)}
                 onReject={() => confirm(`לדחות את ${u.fullName}?`) && void post(`reject-${u.id}`, `/api/admin/users/${u.id}/reject`, {}, 'הבקשה נדחתה')}
@@ -78,7 +78,7 @@ export function AdminUsers({ me }: { me: Me }) {
             <thead className="bg-gray-50 text-gray-500">
               <tr>
                 {['שם', 'ענף', 'דרגה', 'סטטוס שירות', 'פטורים', 'יתרה', 'תורנויות', 'הרשאה', ''].map((h) => (
-                  <th key={h} className="px-3 py-2 text-start font-medium">
+                  <th key={h} className="px-2 py-2 text-start font-medium">
                     {h}
                   </th>
                 ))}
@@ -87,28 +87,33 @@ export function AdminUsers({ me }: { me: Me }) {
             <tbody className="divide-y divide-gray-100">
               {others.map((u) => (
                 <tr key={u.id} className={u.status !== 'active' ? 'text-gray-400' : ''}>
-                  <td className="px-3 py-2">
+                  <td className="px-2 py-2">
                     <p className="font-medium">{u.fullName}</p>
                     <p className="text-xs text-gray-400" dir="ltr">
                       {u.email}
                     </p>
                     {u.status !== 'active' && <Badge>{STATUS_LABEL[u.status]}</Badge>}
                   </td>
-                  <td className="px-3 py-2">{u.branch}</td>
-                  <td className="px-3 py-2">{u.rank}</td>
-                  <td className="px-3 py-2">{u.serviceStatus}</td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
+                  <td className="px-2 py-2">{u.branch}</td>
+                  <td className="px-2 py-2">{u.rank}</td>
+                  <td className="px-2 py-2">{u.serviceStatus}</td>
+                  <td className="px-2 py-2">
+                    <div className="flex max-w-44 flex-wrap gap-1">
                       {u.exemptions.map((e) => (
                         <Badge key={e.dutyTypeId} tone={e.status === 'approved' ? 'gray' : 'amber'}>
                           {typeName(e.dutyTypeId)}
                         </Badge>
                       ))}
                     </div>
+                    {u.exemptionNote && (
+                      <p className="mt-1 line-clamp-2 max-w-44 text-xs text-gray-500" title={u.exemptionNote}>
+                        {u.exemptionNote}
+                      </p>
+                    )}
                   </td>
-                  <td className={`px-3 py-2 font-semibold ${u.bankruptSince ? 'text-red-600' : ''}`}>{fmtNum(u.balance)}</td>
-                  <td className="px-3 py-2">{u.duties}</td>
-                  <td className="px-3 py-2">
+                  <td className={`px-2 py-2 font-semibold ${u.bankruptSince ? 'text-red-600' : ''}`}>{fmtNum(u.balance)}</td>
+                  <td className="px-2 py-2">{u.duties}</td>
+                  <td className="px-2 py-2">
                     {isAdmin && u.status === 'active' ? (
                       <Select
                         value={u.role}
@@ -120,17 +125,18 @@ export function AdminUsers({ me }: { me: Me }) {
                       ROLE_LABEL[u.role]
                     )}
                   </td>
-                  <td className="px-3 py-2">
+                  <td className="px-2 py-2">
                     {u.status === 'active' && (
-                      <div className="flex gap-1">
-                        <Button kind="ghost" onClick={() => setEditing(u)}>
+                      <div className="flex gap-0.5">
+                        <Button kind="ghost" size="sm" onClick={() => setEditing(u)}>
                           עריכה
                         </Button>
-                        <Button kind="ghost" onClick={() => setAdjusting(u)}>
+                        <Button kind="ghost" size="sm" onClick={() => setAdjusting(u)}>
                           תיקון יתרה
                         </Button>
                         <Button
                           kind="ghost"
+                          size="sm"
                           className="text-red-600"
                           onClick={() =>
                             confirm(`לסמן את ${u.fullName} כעוזב? היתרה (${fmtNum(u.balance)}) תחזור לבנק והוא יוסר ממכרזים פתוחים.`) &&
@@ -158,13 +164,13 @@ export function AdminUsers({ me }: { me: Me }) {
 
 function PendingCard({
   u,
-  typeName,
+  types,
   busy,
   onApprove,
   onReject,
 }: {
   u: AdminUser;
-  typeName: (id: number) => string;
+  types: { id: number; name: string }[];
   busy: string | null;
   onApprove: (exemptions: number[]) => void;
   onReject: () => void;
@@ -179,17 +185,23 @@ function PendingCard({
         </p>
         <p className="text-sm text-gray-600">{[u.branch, u.rank, u.serviceStatus].join(' · ')}</p>
       </div>
-      {u.exemptions.length > 0 && (
-        <div className="space-y-1">
-          <p className="text-sm text-gray-500">ביקש פטור מ: (סמן מה מאושר)</p>
+      {u.exemptionNote ? (
+        <div className="space-y-2 rounded-xl bg-amber-50 p-3">
+          <p className="text-sm">
+            <span className="text-gray-500">כתב על פטורים: </span>
+            <span className="whitespace-pre-line">{u.exemptionNote}</span>
+          </p>
+          <p className="text-xs text-gray-500">סמן את סוגי התורנויות שהפטור חל עליהם. פטור כללי בלי סוג נשאר בטקסט, ותראה אותו כשתבחר משתתפים למכרז.</p>
           <div className="flex flex-wrap gap-2">
-            {u.exemptions.map((e) => (
-              <Chip key={e.dutyTypeId} selected={ex.includes(e.dutyTypeId)} onClick={() => setEx(ex.includes(e.dutyTypeId) ? ex.filter((x) => x !== e.dutyTypeId) : [...ex, e.dutyTypeId])}>
-                {typeName(e.dutyTypeId)}
+            {types.map((d) => (
+              <Chip key={d.id} selected={ex.includes(d.id)} onClick={() => setEx(ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id])}>
+                {d.name}
               </Chip>
             ))}
           </div>
         </div>
+      ) : (
+        <p className="text-sm text-gray-500">לא כתב פטורים.</p>
       )}
       <div className="flex gap-2">
         <Button busy={busy === `approve-${u.id}`} onClick={() => onApprove(ex)}>
@@ -205,6 +217,7 @@ function PendingCard({
 
 function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
   const [fullName, setFullName] = useState(u.fullName);
+  const [exemptionNote, setExemptionNote] = useState(u.exemptionNote);
   const [branch, setBranch] = useState(u.branch ?? '');
   const [rank, setRank] = useState(u.rank ?? '');
   const [serviceStatus, setServiceStatus] = useState(u.serviceStatus ?? '');
@@ -228,8 +241,11 @@ function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; 
             <Select options={opts(lists.statuses)} value={serviceStatus} onChange={(e) => setServiceStatus(e.target.value)} />
           </Field>
         </div>
+        <Field label="פטורים, כפי שנכתבו">
+          <TextArea value={exemptionNote} maxLength={500} onChange={(e) => setExemptionNote(e.target.value)} />
+        </Field>
         <div className="space-y-2">
-          <p className="text-sm font-medium text-gray-700">פטורים מאושרים</p>
+          <p className="text-sm font-medium text-gray-700">סוגי תורנויות שהוא פטור מהם</p>
           <div className="flex flex-wrap gap-2">
             {lists.dutyTypes.map((d) => (
               <Chip key={d.id} selected={ex.includes(d.id)} onClick={() => setEx(ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id])}>
@@ -245,7 +261,7 @@ function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; 
             void run(
               'save',
               async () => {
-                await api('PATCH', `/api/admin/users/${u.id}`, { fullName, branch, rank, serviceStatus, exemptionDutyTypeIds: ex });
+                await api('PATCH', `/api/admin/users/${u.id}`, { fullName, branch, rank, serviceStatus, exemptionNote, exemptionDutyTypeIds: ex });
                 await onSaved();
                 onClose();
               },

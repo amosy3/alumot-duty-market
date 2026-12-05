@@ -13,8 +13,6 @@ import type {
   Lists,
   Me,
   OpenAuctionView,
-  PoolCandidate,
-  PoolCriteria,
   RegisterInput,
   Role,
 } from '../shared/types';
@@ -114,6 +112,7 @@ export async function toMe(db: D1Database, u: UserRow): Promise<Me> {
     balance: fromCents(await balanceCents(db, u.id)),
     bankruptSince: u.bankrupt_since,
     exemptions: await exemptionsOf(db, u.id),
+    exemptionNote: u.exemption_note ?? '',
   };
 }
 
@@ -169,22 +168,18 @@ async function validateDetails(db: D1Database, input: { branch?: unknown; rank?:
 export async function register(db: D1Database, u: UserRow, input: RegisterInput, now: string): Promise<void> {
   if (u.status !== 'new' && u.status !== 'rejected') throw conflict('כבר נרשמת');
   const fullName = cleanText(input.fullName, 'שם מלא', 80);
-  const { lists, branch, rank, serviceStatus } = await validateDetails(db, input);
-  const known = new Set(lists.dutyTypes.map((d) => d.id));
-  const exemptions = idList(input.exemptionDutyTypeIds).filter((id) => known.has(id));
+  const { branch, rank, serviceStatus } = await validateDetails(db, input);
+  // Free text: general exemptions are not always tied to one duty type. Staff mark the duty types on approval.
+  const exemptionNote = cleanText(input.exemptionNote, 'פטורים', 500, false);
   const selfApprove = u.role === 'admin';
 
   const stmts = [
     db
       .prepare(
-        `UPDATE users SET full_name = ?, branch = ?, rank = ?, service_status = ?, status = ?, approved_at = ?
+        `UPDATE users SET full_name = ?, branch = ?, rank = ?, service_status = ?, exemption_note = ?, status = ?, approved_at = ?
          WHERE id = ? AND status IN ('new', 'rejected')`,
       )
-      .bind(fullName, branch, rank, serviceStatus, selfApprove ? 'active' : 'pending', selfApprove ? now : null, u.id),
-    db.prepare(`DELETE FROM exemptions WHERE user_id = ?`).bind(u.id),
-    db
-      .prepare(`INSERT INTO exemptions (user_id, duty_type_id, status) SELECT ?, value, ? FROM json_each(?)`)
-      .bind(u.id, selfApprove ? 'approved' : 'requested', JSON.stringify(exemptions)),
+      .bind(fullName, branch, rank, serviceStatus, exemptionNote, selfApprove ? 'active' : 'pending', selfApprove ? now : null, u.id),
   ];
   if (selfApprove) {
     stmts.push(
@@ -490,22 +485,6 @@ const LEDGER_FROM_JSON = `INSERT INTO ledger (user_id, amount_cents, kind, aucti
   FROM json_each(?5) AS j`;
 
 // ---------------------------------------------------------------- auctions: create
-
-export async function poolPreview(db: D1Database, c: PoolCriteria): Promise<PoolCandidate[]> {
-  const exempt = await approvedExemptUserIds(db, Number(c.dutyTypeId));
-  const inList = (list: string[] | undefined, v: string | null) => !list || list.length === 0 || (v !== null && list.includes(v));
-  return (await activeMembers(db))
-    .filter((m) => inList(c.branches, m.branch) && inList(c.ranks, m.rank) && inList(c.statuses, m.service_status))
-    .map((m) => ({
-      userId: m.id,
-      name: m.full_name,
-      branch: m.branch,
-      rank: m.rank,
-      serviceStatus: m.service_status,
-      bankrupt: m.bankrupt_since !== null,
-      exempt: exempt.has(m.id),
-    }));
-}
 
 function parseDate(value: unknown, field: string, required: boolean): string | null {
   if (value === null || value === undefined || value === '') {
@@ -875,6 +854,7 @@ export async function adminUsers(db: D1Database): Promise<AdminUser[]> {
     bankruptSince: u.bankrupt_since,
     duties: u.duties,
     exemptions: ex.filter((e) => e.user_id === u.id).map((e) => ({ dutyTypeId: e.duty_type_id, status: e.status })),
+    exemptionNote: u.exemption_note ?? '',
     createdAt: u.created_at,
   }));
 }
@@ -915,10 +895,18 @@ export async function rejectUser(db: D1Database, userId: number): Promise<void> 
 export async function updateUser(
   db: D1Database,
   userId: number,
-  input: { fullName?: unknown; branch?: unknown; rank?: unknown; serviceStatus?: unknown; exemptionDutyTypeIds?: unknown },
+  input: {
+    fullName?: unknown;
+    branch?: unknown;
+    rank?: unknown;
+    serviceStatus?: unknown;
+    exemptionNote?: unknown;
+    exemptionDutyTypeIds?: unknown;
+  },
 ): Promise<void> {
   const u = await getUser(db, userId);
   const fullName = input.fullName === undefined ? u.full_name : cleanText(input.fullName, 'שם מלא', 80);
+  const exemptionNote = input.exemptionNote === undefined ? u.exemption_note : cleanText(input.exemptionNote, 'פטורים', 500, false);
   const details = await validateDetails(db, {
     branch: input.branch ?? u.branch,
     rank: input.rank ?? u.rank,
@@ -926,8 +914,8 @@ export async function updateUser(
   });
   const stmts = [
     db
-      .prepare(`UPDATE users SET full_name = ?, branch = ?, rank = ?, service_status = ? WHERE id = ?`)
-      .bind(fullName, details.branch, details.rank, details.serviceStatus, userId),
+      .prepare(`UPDATE users SET full_name = ?, branch = ?, rank = ?, service_status = ?, exemption_note = ? WHERE id = ?`)
+      .bind(fullName, details.branch, details.rank, details.serviceStatus, exemptionNote, userId),
   ];
   if (input.exemptionDutyTypeIds !== undefined) {
     const ids = idList(input.exemptionDutyTypeIds);
@@ -1122,7 +1110,7 @@ export async function ledgerCsv(db: D1Database): Promise<string> {
 export async function usersCsv(db: D1Database): Promise<string> {
   const users = await adminUsers(db);
   return csv([
-    ['שם', 'אימייל', 'ענף', 'דרגה', 'סטטוס שירות', 'הרשאה', 'מצב', 'יתרה', 'תורנויות'],
-    ...users.map((u) => [u.fullName, u.email, u.branch, u.rank, u.serviceStatus, u.role, u.status, u.balance, u.duties]),
+    ['שם', 'אימייל', 'ענף', 'דרגה', 'סטטוס שירות', 'פטורים (כפי שנכתבו)', 'הרשאה', 'מצב', 'יתרה', 'תורנויות'],
+    ...users.map((u) => [u.fullName, u.email, u.branch, u.rank, u.serviceStatus, u.exemptionNote, u.role, u.status, u.balance, u.duties]),
   ]);
 }

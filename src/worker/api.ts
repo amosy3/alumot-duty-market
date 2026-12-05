@@ -1,4 +1,4 @@
-import type { AutoBid, CreateAuctionInput, PoolCriteria, RegisterInput } from '../shared/types';
+import type { AutoBid, CreateAuctionInput, RegisterInput } from '../shared/types';
 import { devAuthEnabled, identify, type Identity } from './auth';
 import type { UserRow } from './db';
 import { cryptoRng, type Rng } from './engine';
@@ -116,7 +116,6 @@ route('PATCH', '/api/admin/duty-types/:id', 'staff', async (c) => {
   return svc.getLists(c.db);
 });
 
-route('POST', '/api/admin/pool-preview', 'staff', async (c) => svc.poolPreview(c.db, await c.body<PoolCriteria>()));
 route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db, c.user));
 route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng));
 route('POST', '/api/admin/auctions/:id/pool', 'staff', async (c) => {

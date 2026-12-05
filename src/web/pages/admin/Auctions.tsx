@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AdminAuction, AdminUser, Lists, Me, PoolCandidate } from '../../../shared/types';
+import type { AdminAuction, AdminUser, Lists, Me } from '../../../shared/types';
 import { api } from '../../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, toLocalInput } from '../../format';
-import { Badge, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Select, TextArea, useAction, useToast } from '../../ui';
+import { type Person, TransferList } from '../../TransferList';
+import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Select, TextArea, useAction, useToast } from '../../ui';
 
 export function AdminAuctions({ me }: { me: Me }) {
   const [auctions, setAuctions] = useState<AdminAuction[] | null>(null);
@@ -64,11 +65,44 @@ export function AdminAuctions({ me }: { me: Me }) {
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {shown.map((a) => (
-            <AuctionCard key={a.id} a={a} me={me} users={users} onChange={load} />
+            <AuctionCard key={a.id} a={a} me={me} users={users} lists={lists} onChange={load} />
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ participants
+
+/** Active members as rows for the participant picker, with their exemption from this duty type. */
+function toPeople(users: AdminUser[], dutyTypeId: number): Person[] {
+  return users
+    .map((u) => ({
+      id: u.id,
+      name: u.fullName,
+      branch: u.branch,
+      rank: u.rank,
+      serviceStatus: u.serviceStatus,
+      exempt: u.exemptions.some((e) => e.dutyTypeId === dutyTypeId && e.status === 'approved'),
+      bankrupt: u.bankruptSince !== null,
+      note: u.exemptionNote,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'he'));
+}
+
+const orderOf = (lists: Lists) => ({
+  branches: lists.branches.map((x) => x.value),
+  ranks: lists.ranks.map((x) => x.value),
+  statuses: lists.statuses.map((x) => x.value),
+});
+
+function BankruptWarning({ names }: { names: string[] }) {
+  if (!names.length) return null;
+  return (
+    <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+      יש בפוטנציאל פושט רגל ({names.join(', ')}). לא ייפתח מכרז: התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר הייחוס.
+    </p>
   );
 }
 
@@ -83,39 +117,25 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
   const [dutyStart, setDutyStart] = useState('');
   const [dutyEnd, setDutyEnd] = useState('');
   const [deadline, setDeadline] = useState(toLocalInput(new Date(Date.now() + 24 * 3600_000)));
-  const [branches, setBranches] = useState<string[]>([]);
-  const [ranks, setRanks] = useState<string[]>([]);
-  const [statuses, setStatuses] = useState<string[]>([]);
-  const [candidates, setCandidates] = useState<PoolCandidate[] | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const { busy, run } = useAction();
   const type = types.find((t) => t.id === dutyTypeId);
+  const people = useMemo(() => toPeople(users, dutyTypeId), [users, dutyTypeId]);
 
-  const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
-
-  const preview = () =>
-    run('preview', async () => {
-      const c = await api<PoolCandidate[]>('POST', '/api/admin/pool-preview', { dutyTypeId, branches, ranks, statuses });
-      setCandidates(c);
-      setSelected(new Set(c.filter((x) => !x.exempt).map((x) => x.userId)));
-    });
-
-  // Anyone active can be added by hand, even outside the criteria (except the exempt).
-  const extra = users.filter((u) => !candidates?.some((c) => c.userId === u.id));
-  const addManually = (id: number) => {
-    const u = users.find((x) => x.id === id);
-    if (!u || !candidates) return;
-    const exempt = u.exemptions.some((e) => e.dutyTypeId === dutyTypeId && e.status === 'approved');
-    if (exempt) return toast(`${u.fullName} פטור מסוג התורנות הזה`, 'error');
-    setCandidates([
-      ...candidates,
-      { userId: u.id, name: u.fullName, branch: u.branch, rank: u.rank, serviceStatus: u.serviceStatus, bankrupt: u.bankruptSince !== null, exempt: false },
-    ]);
-    setSelected(new Set([...selected, u.id]));
+  // Switching the duty type can make people already picked exempt: they drop out.
+  const changeType = (id: number) => {
+    setDutyTypeId(id);
+    const exempt = new Set(toPeople(users, id).filter((p) => p.exempt).map((p) => p.id));
+    const dropped = [...selected].filter((x) => exempt.has(x));
+    if (dropped.length) {
+      setSelected(new Set([...selected].filter((x) => !exempt.has(x))));
+      toast(`${dropped.length} מהנבחרים פטורים מהסוג הזה והוצאו`);
+    }
   };
 
-  const pool = candidates?.filter((c) => selected.has(c.userId)) ?? [];
-  const bankrupt = pool.filter((c) => c.bankrupt);
+  // Nobody picked = everyone who is not exempt, like the old site.
+  const everyone = !people.some((p) => selected.has(p.id));
+  const pool = everyone ? people.filter((p) => !p.exempt) : people.filter((p) => selected.has(p.id));
 
   const publish = () =>
     run('publish', async () => {
@@ -126,7 +146,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         dutyStart: fromLocalInput(dutyStart),
         dutyEnd: fromLocalInput(dutyEnd),
         deadline: fromLocalInput(deadline),
-        poolUserIds: pool.map((c) => c.userId),
+        poolUserIds: pool.map((p) => p.id),
       });
       toast(r.forced ? 'היה פושט רגל בפוטנציאל: התורנות שובצה אוטומטית' : 'המכרז נפתח');
       onCreated();
@@ -142,7 +162,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="סוג תורנות">
-          <Select value={dutyTypeId} onChange={(e) => setDutyTypeId(Number(e.target.value))} options={types.map((t) => ({ value: t.id, label: t.name }))} />
+          <Select value={dutyTypeId} onChange={(e) => changeType(Number(e.target.value))} options={types.map((t) => ({ value: t.id, label: t.name }))} />
         </Field>
         <Field label="כותרת" hint="ריק = שם הסוג">
           <Input value={title} maxLength={120} placeholder={type?.name} onChange={(e) => setTitle(e.target.value)} />
@@ -165,78 +185,24 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         </Field>
       </div>
 
-      <div className="space-y-3 rounded-xl bg-gray-50 p-4">
-        <p className="text-sm font-medium">פוטנציאל: מי יכול לבצע? (בלי בחירה = כולם)</p>
-        <Criteria label="ענף" options={lists.branches.map((b) => b.value)} value={branches} onToggle={(v) => toggle(branches, setBranches, v)} />
-        <Criteria label="דרגה" options={lists.ranks.map((b) => b.value)} value={ranks} onToggle={(v) => toggle(ranks, setRanks, v)} />
-        <Criteria label="סטטוס שירות" options={lists.statuses.map((b) => b.value)} value={statuses} onToggle={(v) => toggle(statuses, setStatuses, v)} />
-        <Button kind="secondary" busy={busy === 'preview'} onClick={() => void preview()}>
-          הצג את הפוטנציאל
-        </Button>
-      </div>
-
-      {candidates && (
-        <div className="space-y-3">
-          <p className="text-sm font-medium">
-            {pool.length} אנשים בפוטנציאל {pool.length < 2 && <span className="text-red-600">(צריך לפחות שניים)</span>}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+          <p className="font-medium">בחירת משתתפים</p>
+          <p className={`text-sm ${pool.length < 2 ? 'text-red-600' : 'text-gray-600'}`}>
+            {everyone ? `לא נבחר אף אחד, אז כל ${pool.length} הזמינים ישתתפו` : `${pool.length} משתתפים`}
+            {pool.length < 2 && ' · צריך לפחות שניים'}
           </p>
-          <div className="grid gap-1 sm:grid-cols-2">
-            {candidates.map((c) => (
-              <label key={c.userId} className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${c.exempt ? 'text-gray-400' : 'hover:bg-gray-50'}`}>
-                <input
-                  type="checkbox"
-                  disabled={c.exempt}
-                  checked={selected.has(c.userId)}
-                  onChange={(e) => {
-                    const s = new Set(selected);
-                    if (e.target.checked) s.add(c.userId);
-                    else s.delete(c.userId);
-                    setSelected(s);
-                  }}
-                  className="h-4 w-4 accent-emerald-600"
-                />
-                <span>{c.name}</span>
-                <span className="text-gray-400">{[c.branch, c.rank].filter(Boolean).join(' · ')}</span>
-                {c.exempt && <Badge>פטור</Badge>}
-                {c.bankrupt && <Badge tone="red">פושט רגל</Badge>}
-              </label>
-            ))}
-          </div>
-          {extra.length > 0 && (
-            <div className="max-w-xs">
-              <Select
-                value=""
-                placeholder="+ הוספת אדם נוסף"
-                options={extra.map((u) => ({ value: u.id, label: u.fullName }))}
-                onChange={(e) => e.target.value && addManually(Number(e.target.value))}
-              />
-            </div>
-          )}
-          {bankrupt.length > 0 && (
-            <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
-              יש בפוטנציאל פושט רגל ({bankrupt.map((b) => b.name).join(', ')}). לא ייפתח מכרז: התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר
-              הייחוס.
-            </p>
-          )}
-          <Button busy={busy === 'publish'} disabled={pool.length < 2 || !type || type.openingPrice === null || !deadline} onClick={() => void publish()}>
-            פרסום ואישור הפוטנציאל
-          </Button>
         </div>
-      )}
+        <p className="text-xs text-gray-500">
+          כדי להכניס קבוצה: סננו (למשל ענף ודרגה) ולחצו ״הוספת כל המסוננים״. אפשר לחזור על זה עם סינון אחר, ולהוציא אנשים או קבוצות באותה דרך. מי שפטור מסוג התורנות הזה לא ניתן לבחירה.
+        </p>
+        <TransferList people={people} selected={selected} onChange={setSelected} order={orderOf(lists)} emptyChosen="לא נבחר אף אחד: כל הזמינים ישתתפו" />
+      </div>
+      <BankruptWarning names={pool.filter((p) => p.bankrupt).map((p) => p.name)} />
+      <Button busy={busy === 'publish'} disabled={pool.length < 2 || !type || type.openingPrice === null || !deadline} onClick={() => void publish()}>
+        {everyone ? `פרסום לכל הזמינים (${pool.length})` : `פרסום לנבחרים (${pool.length})`}
+      </Button>
     </Card>
-  );
-}
-
-function Criteria({ label, options, value, onToggle }: { label: string; options: string[]; value: string[]; onToggle: (v: string) => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="w-24 text-sm text-gray-500">{label}</span>
-      {options.map((o) => (
-        <Chip key={o} selected={value.includes(o)} onClick={() => onToggle(o)}>
-          {o}
-        </Chip>
-      ))}
-    </div>
   );
 }
 
@@ -245,7 +211,7 @@ function Criteria({ label, options, value, onToggle }: { label: string; options:
 function whatsappText(a: AdminAuction): string {
   const link = `${window.location.origin}/`;
   return [
-    `נפתח מכרז חדש בשוק התורנויות: ${a.title} (${a.dutyTypeName})`,
+    `נפתח מכרז חדש בבורסת התורנויות: ${a.title} (${a.dutyTypeName})`,
     a.dutyStart ? `ביצוע: ${fmtRange(a.dutyStart, a.dutyEnd)}` : '',
     `מועד אחרון להצעות: ${fmtDateTime(a.deadline)}`,
     `להגשת הצעה: ${link}`,
@@ -254,7 +220,7 @@ function whatsappText(a: AdminAuction): string {
     .join('\n');
 }
 
-function AuctionCard({ a, me, users, onChange }: { a: AdminAuction; me: Me; users: AdminUser[]; onChange: () => Promise<void> }) {
+function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: Me; users: AdminUser[]; lists: Lists; onChange: () => Promise<void> }) {
   const toast = useToast();
   const { busy, run } = useAction();
   const [editing, setEditing] = useState(false);
@@ -376,7 +342,7 @@ function AuctionCard({ a, me, users, onChange }: { a: AdminAuction; me: Me; user
         )}
       </div>
 
-      {editing && <EditPool a={a} users={users} onClose={() => setEditing(false)} onSaved={onChange} />}
+      {editing && <EditPool a={a} users={users} lists={lists} onClose={() => setEditing(false)} onSaved={onChange} />}
       {voiding && (
         <VoidDialog
           busy={busy === 'void'}
@@ -388,65 +354,55 @@ function AuctionCard({ a, me, users, onChange }: { a: AdminAuction; me: Me; user
   );
 }
 
-function EditPool({ a, users, onClose, onSaved }: { a: AdminAuction; users: AdminUser[]; onClose: () => void; onSaved: () => Promise<void> }) {
-  const [remove, setRemove] = useState<Set<number>>(new Set());
-  const [add, setAdd] = useState<number[]>([]);
+function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; users: AdminUser[]; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
+  const original = useMemo(() => new Set(a.pool.map((p) => p.userId)), [a.pool]);
+  const [selected, setSelected] = useState<Set<number>>(() => new Set(a.pool.map((p) => p.userId)));
   const { busy, run } = useAction();
-  const candidates = users.filter(
-    (u) => !a.pool.some((p) => p.userId === u.id) && !add.includes(u.id) && !u.exemptions.some((e) => e.dutyTypeId === a.dutyTypeId && e.status === 'approved'),
-  );
-  const finalSize = a.pool.length - remove.size + add.length;
+  const people = useMemo(() => {
+    const ps = toPeople(users, a.dutyTypeId);
+    // Someone in the pool who is no longer active still shows, so they can be taken out.
+    for (const p of a.pool)
+      if (!ps.some((x) => x.id === p.userId))
+        ps.push({ id: p.userId, name: p.name, branch: p.branch, rank: null, serviceStatus: null, exempt: false, bankrupt: false, note: '' });
+    return ps;
+  }, [users, a.pool, a.dutyTypeId]);
+  const add = [...selected].filter((id) => !original.has(id));
+  const remove = [...original].filter((id) => !selected.has(id));
+  const losingBids = a.pool.filter((p) => remove.includes(p.userId) && p.hasBid).length;
+  const finalSize = original.size + add.length - remove.length;
+
   return (
-    <Modal title="עריכת פוטנציאל" onClose={onClose}>
+    <Modal title="עריכת פוטנציאל" wide onClose={onClose}>
       <div className="space-y-4">
         <p className="text-sm text-gray-600">מי שמוסר, ההצעה שלו נמחקת. מי שנוסף יכול להציע, וההצעה האוטומטית שלו נכנסת. העריכה לא מפעילה שיבוץ כפוי.</p>
-        <ul className="space-y-1">
-          {a.pool.map((p) => (
-            <li key={p.userId} className="flex items-center justify-between text-sm">
-              <span className={remove.has(p.userId) ? 'text-gray-400 line-through' : ''}>{p.name}</span>
-              <Button
-                kind="ghost"
-                onClick={() => {
-                  const s = new Set(remove);
-                  if (s.has(p.userId)) s.delete(p.userId);
-                  else s.add(p.userId);
-                  setRemove(s);
-                }}
-              >
-                {remove.has(p.userId) ? 'החזרה' : 'הסרה'}
-              </Button>
-            </li>
-          ))}
-          {add.map((id) => (
-            <li key={id} className="flex items-center justify-between text-sm text-emerald-700">
-              <span>+ {users.find((u) => u.id === id)?.fullName}</span>
-              <Button kind="ghost" onClick={() => setAdd(add.filter((x) => x !== id))}>
-                ביטול
-              </Button>
-            </li>
-          ))}
-        </ul>
-        {candidates.length > 0 && (
-          <Select value="" placeholder="+ הוספת אדם" options={candidates.map((u) => ({ value: u.id, label: u.fullName }))} onChange={(e) => e.target.value && setAdd([...add, Number(e.target.value)])} />
-        )}
+        <TransferList people={people} selected={selected} onChange={setSelected} order={orderOf(lists)} />
+        <p className="text-sm">
+          {add.length} נוספים · {remove.length} מוסרים
+          {losingBids > 0 && <span className="text-amber-700"> · {losingBids} מהמוסרים כבר הגישו הצעה, והיא תימחק</span>}
+        </p>
         {finalSize < 2 && <ErrorBox error="בפוטנציאל צריכים להישאר לפחות שני אנשים" />}
-        <Button
-          disabled={finalSize < 2 || (remove.size === 0 && add.length === 0)}
-          busy={busy === 'save'}
-          onClick={() =>
-            void run(
-              'save',
-              async () => {
-                await api('POST', `/api/admin/auctions/${a.id}/pool`, { add, remove: [...remove] });
-                await onSaved();
-                onClose();
-              },
-              'הפוטנציאל עודכן',
-            )
-          }
-        >
-          שמירה
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            disabled={finalSize < 2 || (remove.length === 0 && add.length === 0)}
+            busy={busy === 'save'}
+            onClick={() =>
+              void run(
+                'save',
+                async () => {
+                  await api('POST', `/api/admin/auctions/${a.id}/pool`, { add, remove });
+                  await onSaved();
+                  onClose();
+                },
+                'הפוטנציאל עודכן',
+              )
+            }
+          >
+            שמירה
+          </Button>
+          <Button kind="ghost" onClick={onClose}>
+            ביטול
+          </Button>
+        </div>
       </div>
     </Modal>
   );

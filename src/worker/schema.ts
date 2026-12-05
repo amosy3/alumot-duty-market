@@ -128,7 +128,10 @@ function seedList(kind: string, values: string[]): string[] {
   return values.map((v, i) => `INSERT OR IGNORE INTO lists (kind, value, sort) VALUES ('${kind}', ${sql(v)}, ${i})`);
 }
 
-export const MIGRATIONS: string[][] = [V1];
+// v2: exemptions are written as free text when joining; staff mark exempt duty types separately.
+const V2: string[] = [`ALTER TABLE users ADD COLUMN exemption_note TEXT NOT NULL DEFAULT ''`];
+
+export const MIGRATIONS: string[][] = [V1, V2];
 
 let ready: Promise<void> | null = null;
 

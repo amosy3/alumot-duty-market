@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Lists, Me } from '../../shared/types';
 import { api } from '../api';
 import { authClient } from '../auth';
-import { Button, Card, Chip, ErrorBox, Field, Input, Loading, Select } from '../ui';
+import { Button, Card, ErrorBox, Field, Input, Loading, Select, TextArea } from '../ui';
 
 function Frame({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -33,6 +33,12 @@ export function Onboarding({ me, onDone }: { me: Me | null; onDone: () => Promis
             <dd>{me.rank}</dd>
             <dt className="text-gray-500">סטטוס שירות</dt>
             <dd>{me.serviceStatus}</dd>
+            {me.exemptionNote && (
+              <>
+                <dt className="text-gray-500">פטורים</dt>
+                <dd className="whitespace-pre-line">{me.exemptionNote}</dd>
+              </>
+            )}
           </dl>
           <Button kind="secondary" onClick={() => void onDone()}>
             בדוק שוב
@@ -55,7 +61,7 @@ function RegisterForm({ me, onDone }: { me: Me | null; onDone: () => Promise<voi
   const [branch, setBranch] = useState(me?.branch ?? '');
   const [rank, setRank] = useState(me?.rank ?? '');
   const [serviceStatus, setServiceStatus] = useState(me?.serviceStatus ?? '');
-  const [exemptions, setExemptions] = useState<number[]>(me?.exemptions.map((e) => e.dutyTypeId) ?? []);
+  const [exemptionNote, setExemptionNote] = useState(me?.exemptionNote ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -72,7 +78,7 @@ function RegisterForm({ me, onDone }: { me: Me | null; onDone: () => Promise<voi
     setBusy(true);
     setError(null);
     try {
-      await api('POST', '/api/register', { fullName, branch, rank, serviceStatus, exemptionDutyTypeIds: exemptions });
+      await api('POST', '/api/register', { fullName, branch, rank, serviceStatus, exemptionNote });
       await onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'משהו השתבש');
@@ -83,7 +89,7 @@ function RegisterForm({ me, onDone }: { me: Me | null; onDone: () => Promise<voi
   const opts = (items: { value: string }[]) => items.map((i) => ({ value: i.value, label: i.value }));
 
   return (
-    <Frame title="הצטרפות לשוק התורנויות">
+    <Frame title="הצטרפות לבורסת התורנויות">
       {me?.status === 'rejected' && (
         <p className="mb-4 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">הבקשה הקודמת נדחתה. אפשר לתקן את הפרטים ולשלוח שוב.</p>
       )}
@@ -103,23 +109,12 @@ function RegisterForm({ me, onDone }: { me: Me | null; onDone: () => Promise<voi
               <Select required placeholder="בחר" options={opts(lists.statuses)} value={serviceStatus} onChange={(e) => setServiceStatus(e.target.value)} />
             </Field>
           </div>
-          <div className="space-y-2">
-            <p className="text-sm font-medium text-gray-700">יש לי פטור מ: (רשות)</p>
-            <div className="flex flex-wrap gap-2">
-              {lists.dutyTypes
-                .filter((d) => d.active)
-                .map((d) => (
-                  <Chip
-                    key={d.id}
-                    selected={exemptions.includes(d.id)}
-                    onClick={() => setExemptions((x) => (x.includes(d.id) ? x.filter((i) => i !== d.id) : [...x, d.id]))}
-                  >
-                    {d.name}
-                  </Chip>
-                ))}
-            </div>
-            <p className="text-xs text-gray-500">בלי לכתוב סיבה. את הסיבה מבררים מול המנהל, מחוץ למערכת. כל פטור מאושר בנפרד.</p>
-          </div>
+          <Field
+            label="פטורים (רשות)"
+            hint="כתוב את הפטור עצמו, למשל ״פטור משמירות לילה״ או ״פטור מעבודה פיזית״, בלי פרטים רפואיים. מנהל או אחראי תורנויות יאשר אותו."
+          >
+            <TextArea value={exemptionNote} maxLength={500} onChange={(e) => setExemptionNote(e.target.value)} />
+          </Field>
           <ErrorBox error={error} />
           <Button type="submit" busy={busy} className="w-full">
             שליחה לאישור
