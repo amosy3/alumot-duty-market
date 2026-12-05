@@ -3,6 +3,8 @@ import { devAuthEnabled, identify, type Identity } from './auth';
 import type { UserRow } from './db';
 import { cryptoRng, type Rng } from './engine';
 import { HttpError, type Env } from './env';
+import type { Mailer } from './mailer';
+import { deliverOutbox, mailStatus, sendTestMail } from './notify';
 import { ensureSchema } from './schema';
 import * as svc from './services';
 
@@ -17,7 +19,17 @@ interface Ctx {
   user: UserRow;
   now: string;
   rng: Rng;
+  mailer: Mailer | null;
   body: <T = Record<string, unknown>>() => Promise<T>;
+}
+
+export interface ApiOptions {
+  now?: string;
+  rng?: Rng;
+  /** Sends email; null when email is not set up. */
+  mailer?: Mailer | null;
+  /** Keeps work going after the response (the Worker's ctx.waitUntil). Without it, that work is awaited. */
+  waitUntil?: (p: Promise<unknown>) => void;
 }
 
 interface Route {
@@ -25,11 +37,13 @@ interface Route {
   pattern: RegExp;
   level: Level;
   handler: (c: Ctx) => Promise<unknown>;
+  /** The route may queue email notices: send them once it succeeds. */
+  notifies: boolean;
 }
 
 const routes: Route[] = [];
-const route = (method: string, path: string, level: Level, handler: Route['handler']) =>
-  routes.push({ method, pattern: new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), level, handler });
+const route = (method: string, path: string, level: Level, handler: Route['handler'], notifies = false) =>
+  routes.push({ method, pattern: new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), level, handler, notifies });
 
 const intParam = (c: Ctx, i = 0) => {
   const n = Number(c.params[i]);
@@ -63,6 +77,11 @@ route('POST', '/api/auctions/:id/bid', 'active', async (c) => {
 });
 route('GET', '/api/history', 'active', async (c) => svc.history(c.db, c.user.id));
 route('GET', '/api/auto-bids', 'active', async (c) => svc.getAutoBids(c.db, c.user.id));
+route('PUT', '/api/me/notifications', 'active', async (c) => {
+  const { email } = await c.body<{ email: unknown }>();
+  await svc.setNotifyEmail(c.db, c.user.id, email);
+  return ok;
+});
 route('PUT', '/api/auto-bids', 'active', async (c) => {
   await svc.saveAutoBids(c.db, c.user.id, await c.body<AutoBid[]>());
   return svc.getAutoBids(c.db, c.user.id);
@@ -117,23 +136,53 @@ route('PATCH', '/api/admin/duty-types/:id', 'staff', async (c) => {
 });
 
 route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db, c.user));
-route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng));
-route('POST', '/api/admin/auctions/:id/pool', 'staff', async (c) => {
-  const { add, remove } = await c.body<{ add: unknown; remove: unknown }>();
-  await svc.editPool(c.db, c.params[0], add, remove, c.now);
-  return ok;
-});
-route('POST', '/api/admin/auctions/:id/close', 'staff', async (c) => {
-  await svc.closeAuction(c.db, c.params[0], c.now, c.rng, { early: true, actorId: c.user.id });
-  return ok;
-});
-route('POST', '/api/admin/auctions/:id/cancel', 'staff', async (c) => {
-  await svc.cancelAuction(c.db, c.params[0], c.now);
-  return ok;
-});
-route('POST', '/api/admin/auctions/:id/void', 'staff', async (c) => {
-  const { note } = await c.body<{ note: unknown }>();
-  await svc.voidAuction(c.db, c.user, c.params[0], note, c.now);
+route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng), true);
+route(
+  'POST',
+  '/api/admin/auctions/:id/pool',
+  'staff',
+  async (c) => {
+    const { add, remove } = await c.body<{ add: unknown; remove: unknown }>();
+    await svc.editPool(c.db, c.params[0], add, remove, c.now);
+    return ok;
+  },
+  true,
+);
+route(
+  'POST',
+  '/api/admin/auctions/:id/close',
+  'staff',
+  async (c) => {
+    await svc.closeAuction(c.db, c.params[0], c.now, c.rng, { early: true, actorId: c.user.id });
+    return ok;
+  },
+  true,
+);
+route(
+  'POST',
+  '/api/admin/auctions/:id/cancel',
+  'staff',
+  async (c) => {
+    await svc.cancelAuction(c.db, c.params[0], c.now);
+    return ok;
+  },
+  true,
+);
+route(
+  'POST',
+  '/api/admin/auctions/:id/void',
+  'staff',
+  async (c) => {
+    const { note } = await c.body<{ note: unknown }>();
+    await svc.voidAuction(c.db, c.user, c.params[0], note, c.now);
+    return ok;
+  },
+  true,
+);
+
+route('GET', '/api/admin/mail', 'staff', async (c) => mailStatus(c.db, c.env, c.now));
+route('POST', '/api/admin/mail/test', 'staff', async (c) => {
+  await sendTestMail(c.env, c.mailer, c.user.email, c.now);
   return ok;
 });
 
@@ -155,7 +204,7 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-export async function handleApi(req: Request, env: Env, opts: { now?: string; rng?: Rng } = {}): Promise<Response> {
+export async function handleApi(req: Request, env: Env, opts: ApiOptions = {}): Promise<Response> {
   const url = new URL(req.url);
   const match = routes
     .map((r) => ({ r, m: req.method === r.method ? url.pathname.match(r.pattern) : null }))
@@ -175,6 +224,7 @@ export async function handleApi(req: Request, env: Env, opts: { now?: string; rn
       user: null as unknown as UserRow,
       now,
       rng: opts.rng ?? cryptoRng,
+      mailer: opts.mailer ?? null,
       body: async <T>() => {
         try {
           return (await req.json()) as T;
@@ -201,6 +251,11 @@ export async function handleApi(req: Request, env: Env, opts: { now?: string; rn
     }
 
     const result = await r.handler(ctx);
+    if (r.notifies) {
+      const delivery = deliverOutbox(env.DB, env, ctx.mailer, now).catch((err) => console.error('email delivery failed', err));
+      if (opts.waitUntil) opts.waitUntil(delivery);
+      else await delivery;
+    }
     return result instanceof Response ? result : json(result);
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, err.status);

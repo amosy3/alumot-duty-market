@@ -46,6 +46,17 @@ export interface Me {
   exemptions: Exemption[];
   /** What the person wrote about their exemptions when joining. */
   exemptionNote: string;
+  /** Email when an auction they are in opens or closes. */
+  notifyEmail: boolean;
+}
+
+export interface MailStatus {
+  configured: boolean;
+  from: string | null;
+  pending: number;
+  failed: number;
+  lastSentAt: string | null;
+  lastError: string | null;
 }
 
 export interface OpenAuctionView {

@@ -1,13 +1,21 @@
 import { handleApi } from './api';
 import { cryptoRng } from './engine';
 import type { Env } from './env';
+import { type Mailer, mailSettings } from './mailer';
+import { deliverOutbox } from './notify';
 import { ensureSchema } from './schema';
 import { closeDueAuctions } from './services';
+import { socketMailer } from './smtp-socket';
+
+const mailerFor = (env: Env): Mailer | null => {
+  const s = mailSettings(env);
+  return s ? socketMailer(s) : null;
+};
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname.startsWith('/api/')) return handleApi(req, env);
+    if (url.pathname.startsWith('/api/')) return handleApi(req, env, { mailer: mailerFor(env), waitUntil: (p) => ctx.waitUntil(p) });
     // Everything else is the web app, served from ./dist by the assets setting in wrangler.jsonc.
     return new Response('Not found', { status: 404 });
   },
@@ -16,8 +24,11 @@ export default {
     ctx.waitUntil(
       (async () => {
         await ensureSchema(env.DB);
-        const closed = await closeDueAuctions(env.DB, new Date().toISOString(), cryptoRng);
+        const now = new Date().toISOString();
+        const closed = await closeDueAuctions(env.DB, now, cryptoRng);
         if (closed) console.log(`closed ${closed} auction(s)`);
+        const sent = await deliverOutbox(env.DB, env, mailerFor(env), now);
+        if (sent) console.log(`sent ${sent} email notice(s)`);
       })(),
     );
   },

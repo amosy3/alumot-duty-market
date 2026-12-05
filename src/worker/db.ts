@@ -9,6 +9,7 @@ export interface UserRow {
   rank: string | null;
   service_status: string | null;
   exemption_note: string;
+  notify_email: number;
   role: Role;
   status: UserStatus;
   bankrupt_since: string | null;

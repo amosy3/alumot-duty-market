@@ -7,6 +7,7 @@ export function Profile({ me }: { me: Me }) {
   const [lists, setLists] = useState<Lists | null>(null);
   const [bids, setBids] = useState<AutoBid[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notify, setNotify] = useState(me.notifyEmail);
   const { busy, run } = useAction();
 
   useEffect(() => {
@@ -48,6 +49,29 @@ export function Profile({ me }: { me: Me }) {
             </div>
           </div>
           <p className="mt-4 text-xs text-gray-500">שינוי פרטים או פטורים נעשה דרך מנהל או אחראי תורנויות, כי הם קובעים באילו מכרזים אתה משתתף.</p>
+        </Card>
+      </Section>
+
+      <Section title="התראות">
+        <Card className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-gray-600">
+            מייל לכתובת <span dir="ltr">{me.email}</span> כשנפתח מכרז שאתה בפוטנציאל שלו, וכשהוא נסגר.
+          </p>
+          <Switch
+            checked={notify}
+            label={notify ? 'פעיל' : 'כבוי'}
+            disabled={busy === 'notify'}
+            onChange={(v) =>
+              void run(
+                'notify',
+                async () => {
+                  await api('PUT', '/api/me/notifications', { email: v });
+                  setNotify(v);
+                },
+                v ? 'התראות במייל הופעלו' : 'התראות במייל כובו',
+              )
+            }
+          />
         </Card>
       </Section>
 

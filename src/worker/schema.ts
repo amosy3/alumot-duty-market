@@ -131,7 +131,28 @@ function seedList(kind: string, values: string[]): string[] {
 // v2: exemptions are written as free text when joining; staff mark exempt duty types separately.
 const V2: string[] = [`ALTER TABLE users ADD COLUMN exemption_note TEXT NOT NULL DEFAULT ''`];
 
-export const MIGRATIONS: string[][] = [V1, V2];
+// v3: email notices. Each user can turn them off; notices wait in an outbox until sent.
+const V3: string[] = [
+  `ALTER TABLE users ADD COLUMN notify_email INTEGER NOT NULL DEFAULT 1`,
+  `CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedupe TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('open','added','closed','cancelled','void')),
+    auction_id TEXT NOT NULL,
+    user_ids TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','skipped','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    next_at TEXT NOT NULL,
+    claim TEXT,
+    claimed_at TEXT,
+    done_at TEXT,
+    last_error TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status, next_at)`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3];
 
 let ready: Promise<void> | null = null;
 

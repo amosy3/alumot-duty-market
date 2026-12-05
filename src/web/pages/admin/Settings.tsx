@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { DutyType, ListItem, ListKind, Lists } from '../../../shared/types';
+import type { DutyType, ListItem, ListKind, Lists, MailStatus } from '../../../shared/types';
 import { api } from '../../api';
+import { fmtDateTime } from '../../format';
 import { Button, Card, ErrorBox, Input, Loading, PageTitle, Section, Switch, useAction } from '../../ui';
 
 export function AdminSettings() {
@@ -30,7 +31,76 @@ export function AdminSettings() {
         </p>
         <DutyTypes types={lists.dutyTypes} onChange={setLists} />
       </Section>
+      <MailSection />
     </div>
+  );
+}
+
+function MailSection() {
+  const [status, setStatus] = useState<MailStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [test, setTest] = useState<{ ok: boolean; msg: string } | null>(null);
+  const load = () =>
+    api<MailStatus>('GET', '/api/admin/mail')
+      .then(setStatus)
+      .catch((e) => setError(e.message));
+  useEffect(() => {
+    void load();
+  }, []);
+  const sendTest = async () => {
+    setTesting(true);
+    setTest(null);
+    try {
+      await api('POST', '/api/admin/mail/test');
+      setTest({ ok: true, msg: 'נשלח מייל בדיקה לכתובת שלך. אם הוא לא הגיע תוך כמה דקות, בדוק גם בספאם.' });
+    } catch (e) {
+      setTest({ ok: false, msg: e instanceof Error ? e.message : 'השליחה נכשלה' });
+    } finally {
+      setTesting(false);
+      void load();
+    }
+  };
+
+  return (
+    <Section title="התראות במייל">
+      <Card className="space-y-3 text-sm">
+        {!status ? (
+          error ? (
+            <ErrorBox error={error} />
+          ) : (
+            <Loading />
+          )
+        ) : status.configured ? (
+          <>
+            <p>
+              המיילים נשלחים מהכתובת <span dir="ltr" className="font-medium">{status.from}</span> לכל מי שבפוטנציאל: כשמכרז נפתח, וכשהוא נסגר, מתבטל או שתוצאתו
+              מבוטלת. כל משתמש יכול לכבות אותם בפרופיל.
+            </p>
+            <p className="text-gray-600">
+              {status.lastSentAt ? `נשלח לאחרונה: ${fmtDateTime(status.lastSentAt)}` : 'עוד לא נשלחו התראות.'}
+              {status.pending > 0 && ` · ממתינים לשליחה: ${status.pending}`}
+              {status.failed > 0 && ` · נכשלו בשבוע האחרון: ${status.failed}`}
+            </p>
+            {status.lastError && (status.pending > 0 || status.failed > 0) && (
+              <p className="rounded-xl bg-amber-50 px-3 py-2 text-amber-800">שגיאה אחרונה: {status.lastError}</p>
+            )}
+            <Button kind="secondary" busy={testing} onClick={() => void sendTest()}>
+              שליחת מייל בדיקה אליי
+            </Button>
+            {test && <p className={`rounded-xl px-3 py-2 ${test.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>{test.msg}</p>}
+          </>
+        ) : (
+          <>
+            <p className="font-medium">שליחת מיילים עוד לא מוגדרת.</p>
+            <p className="text-gray-600">
+              כדי להפעיל: ב-Cloudflare, בהגדרות ה-Worker תחת Variables and Secrets, מוסיפים שני משתנים מסוג Secret:{' '}
+              <code dir="ltr">SMTP_USER</code> עם כתובת ה-Gmail ששולחת, ו-<code dir="ltr">SMTP_PASSWORD</code> עם סיסמת אפליקציה של החשבון הזה.
+            </p>
+          </>
+        )}
+      </Card>
+    </Section>
   );
 }
 

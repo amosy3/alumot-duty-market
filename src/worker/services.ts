@@ -42,6 +42,7 @@ import {
   type Transfer,
 } from './engine';
 import { HttpError, type Env } from './env';
+import { enqueueNotice, WHEN_LOCKED, WHEN_OPEN } from './notify';
 
 const STALE_LOCK_MS = 2 * 60 * 1000;
 const MAX_BID = 100_000;
@@ -113,7 +114,13 @@ export async function toMe(db: D1Database, u: UserRow): Promise<Me> {
     bankruptSince: u.bankrupt_since,
     exemptions: await exemptionsOf(db, u.id),
     exemptionNote: u.exemption_note ?? '',
+    notifyEmail: u.notify_email !== 0,
   };
+}
+
+export async function setNotifyEmail(db: D1Database, userId: number, on: unknown): Promise<void> {
+  if (typeof on !== 'boolean') throw bad('ערך לא תקין');
+  await run(db, `UPDATE users SET notify_email = ? WHERE id = ?`, on ? 1 : 0, userId);
 }
 
 // ---------------------------------------------------------------- lists
@@ -569,11 +576,13 @@ export async function createAuction(
       insertPool,
       db.prepare(LEDGER_FROM_JSON).bind(id, null, actor.id, now, transfersJson(forced.transfers)),
       db.prepare(BANKRUPTCY_REFRESH).bind(now),
+      enqueueNotice(db, 'closed', id, now),
     ]);
   } else {
     await db.batch([
       insertAuction,
       insertPool,
+      enqueueNotice(db, 'open', id, now),
       db
         .prepare(
           `INSERT OR IGNORE INTO bids (auction_id, user_id, amount, source, updated_at)
@@ -619,17 +628,16 @@ export async function editPool(db: D1Database, auctionId: string, addInput: unkn
          WHERE ab.duty_type_id = ?4 AND ab.enabled = 1 AND ab.user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`,
       )
       .bind(auctionId, JSON.stringify(add), now, a.duty_type_id),
+    ...(add.length ? [enqueueNotice(db, 'added', auctionId, now, WHEN_OPEN, [], add)] : []),
   ]);
 }
 
 export async function cancelAuction(db: D1Database, auctionId: string, now: string): Promise<void> {
-  const changed = await run(
-    db,
-    `UPDATE auctions SET status = 'cancelled', closed_at = ?, note = 'בוטל' WHERE id = ? AND status = 'open'`,
-    now,
-    auctionId,
-  );
-  if (changed !== 1) throw conflict('אפשר לבטל רק מכרז פתוח');
+  const [, update] = await db.batch([
+    enqueueNotice(db, 'cancelled', auctionId, now, WHEN_OPEN),
+    db.prepare(`UPDATE auctions SET status = 'cancelled', closed_at = ?, note = 'בוטל' WHERE id = ? AND status = 'open'`).bind(now, auctionId),
+  ]);
+  if (update.meta.changes !== 1) throw conflict('אפשר לבטל רק מכרז פתוח');
 }
 
 /**
@@ -675,14 +683,12 @@ export async function closeAuction(
   );
   const pool = (await poolOf(db, auctionId)).map(toPoolMember);
   if (!a || pool.length < MIN_POOL) {
-    await run(
-      db,
-      `UPDATE auctions SET status = 'cancelled', closed_at = ?, note = ?, lock = NULL WHERE id = ? AND lock = ?`,
-      now,
-      'בוטל אוטומטית: פחות משני אנשים בפוטנציאל',
-      auctionId,
-      token,
-    );
+    await db.batch([
+      enqueueNotice(db, 'cancelled', auctionId, now, WHEN_LOCKED, [token]),
+      db
+        .prepare(`UPDATE auctions SET status = 'cancelled', closed_at = ?, note = ?, lock = NULL WHERE id = ? AND lock = ?`)
+        .bind(now, 'בוטל אוטומטית: פחות משני אנשים בפוטנציאל', auctionId, token),
+    ]);
     return 'cancelled';
   }
   const bids = await all<{ user_id: number; amount: number }>(db, `SELECT user_id, amount FROM bids WHERE auction_id = ?`, auctionId);
@@ -697,6 +703,7 @@ export async function closeAuction(
     db
       .prepare(`${LEDGER_FROM_JSON} WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND lock = ?6)`)
       .bind(auctionId, null, opts.actorId, now, transfersJson(outcome.transfers), token),
+    enqueueNotice(db, 'closed', auctionId, now, WHEN_LOCKED, [token]),
     db
       .prepare(
         `UPDATE auctions SET status = 'closed', method = ?, winner_id = ?, price_cents = ?, closed_at = ?, lock = NULL
@@ -728,6 +735,7 @@ export async function voidAuction(db: D1Database, actor: UserRow, auctionId: str
          WHERE auction_id = ?4 AND kind IN ('win', 'share') AND EXISTS (SELECT 1 FROM auctions WHERE id = ?4 AND lock = ?5)`,
       )
       .bind(note, actor.id, now, auctionId, token),
+    enqueueNotice(db, 'void', auctionId, now, WHEN_LOCKED, [token]),
     db.prepare(`UPDATE auctions SET status = 'void', note = ?, lock = NULL WHERE id = ? AND lock = ?`).bind(note, auctionId, token),
     db.prepare(BANKRUPTCY_REFRESH).bind(now),
   ]);

@@ -19,7 +19,8 @@
     "FIREBASE_API_KEY": "AIzaSyBKf5K42EphHtvMRW4uh2XQex88WyCqFE0",
     "FIREBASE_AUTH_DOMAIN": "alumot-duty-market.firebaseapp.com",
     // Comma-separated. These addresses become admins on their first login.
-    "ADMIN_EMAILS": "amosy3@gmail.com"
+    "ADMIN_EMAILS": "amosy3@gmail.com",
+    "SITE_URL": "https://alumot-duty-market.amosy3.workers.dev"
   },
   "observability": { "enabled": true }
 }
