@@ -187,8 +187,8 @@ route(
   '/api/admin/auctions/:id/pool',
   'staff',
   async (c) => {
-    const { add, remove } = await c.body<{ add: unknown; remove: unknown }>();
-    await svc.editPool(c.db, c.params[0], add, remove, c.now);
+    const { add, remove, allowExempt } = await c.body<{ add: unknown; remove: unknown; allowExempt?: unknown }>();
+    await svc.editPool(c.db, c.params[0], add, remove, c.now, allowExempt === true);
     return ok;
   },
   true,

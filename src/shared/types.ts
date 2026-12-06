@@ -226,6 +226,8 @@ export interface PoolEntry {
   // Only admins get bid amounts.
   bid: number | null;
   source: 'manual' | 'auto' | null;
+  /** Exempt from the duty type, and put in the pool on purpose. */
+  exemptOk: boolean;
 }
 
 export interface AdminAuction {
@@ -263,9 +265,11 @@ export interface CreateAuctionInput {
   dutyStart: string | null;
   dutyEnd: string | null;
   deadline: string;
-  /** Shibolim. Leave out to use the duty type's opening price. */
+  /** Shibolim. Leave out to use the duty type's opening price. It is also the highest bid allowed. */
   openingPrice?: number | null;
   poolUserIds: number[];
+  /** Staff saw the warning and include people exempt from this duty type anyway. */
+  allowExempt?: boolean;
 }
 
 export interface Analytics {

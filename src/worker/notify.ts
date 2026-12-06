@@ -307,7 +307,7 @@ async function loadSwap(db: D1Database, row: OutboxRow, siteUrl: string): Promis
       : await people(
           `${select} JOIN auction_pool p ON p.user_id = u.id
            WHERE p.auction_id = ?1 AND u.id != ?2 AND ${ACTIVE_WITH_EMAIL}
-             AND NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved')
+             AND (p.exempt_ok = 1 OR NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved'))
            ORDER BY u.id`,
           h.auction_id,
           h.from_user,
@@ -435,7 +435,7 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
 
   if (kind === 'open' || kind === 'added') {
     const details = [a.title, `סוג תורנות: ${a.type_name}`, ...timing, `מועד אחרון להצעות: ${fmtWhen(a.deadline)}`];
-    if (a.opening_price_cents !== null) details.push(`מחיר פתיחה: ${fmtShibolim(a.opening_price_cents)}`);
+    if (a.opening_price_cents !== null) details.push(`מחיר פתיחה, והמקסימום להצעה: ${fmtShibolim(a.opening_price_cents)}`);
     return {
       subject: kind === 'open' ? `מכרז חדש: ${a.title}` : `נוספת למכרז: ${a.title}`,
       paragraphs: [

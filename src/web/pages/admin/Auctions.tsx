@@ -97,6 +97,27 @@ const orderOf = (lists: Lists) => ({
   statuses: lists.statuses.map((x) => x.value),
 });
 
+/** People exempt from this duty type in the pool: shown by name, included only when staff confirm. */
+function ExemptWarning({ names, confirmed, onConfirm, onRemove }: { names: string[]; confirmed: boolean; onConfirm: (v: boolean) => void; onRemove: () => void }) {
+  if (!names.length) return null;
+  return (
+    <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <p>
+        <b>פטורים מסוג התורנות הזה:</b> {names.join(', ')}. כדאי לבדוק את הפטור שלהם לפני שמכניסים אותם.
+      </p>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" className="h-4 w-4 accent-amber-600" checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} />
+          הפטור לא חל כאן, לכלול אותם בכל זאת
+        </label>
+        <button type="button" className="text-amber-800 underline" onClick={onRemove}>
+          הוצאתם מהרשימה
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function BankruptWarning({ names }: { names: string[] }) {
   if (!names.length) return null;
   return (
@@ -124,22 +145,19 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
   const [openingPrice, setOpeningPrice] = useState(() => defaultPrice(types[0]));
   const priceValid = /^\d+$/.test(openingPrice.trim());
   const people = useMemo(() => toPeople(users, dutyTypeId), [users, dutyTypeId]);
+  const [allowExempt, setAllowExempt] = useState(false);
 
-  // Switching the duty type can make people already picked exempt: they drop out.
+  // Switching the duty type can make people already picked exempt: they stay, under the exemption warning.
   const changeType = (id: number) => {
     setDutyTypeId(id);
     setOpeningPrice(defaultPrice(types.find((t) => t.id === id)));
-    const exempt = new Set(toPeople(users, id).filter((p) => p.exempt).map((p) => p.id));
-    const dropped = [...selected].filter((x) => exempt.has(x));
-    if (dropped.length) {
-      setSelected(new Set([...selected].filter((x) => !exempt.has(x))));
-      toast(`${dropped.length} מהנבחרים פטורים מהסוג הזה והוצאו`);
-    }
+    setAllowExempt(false);
   };
 
   // Nobody picked = everyone who is not exempt, like the old site.
   const everyone = !people.some((p) => selected.has(p.id));
   const pool = everyone ? people.filter((p) => !p.exempt) : people.filter((p) => selected.has(p.id));
+  const exemptInPool = pool.filter((p) => p.exempt);
 
   const publish = () =>
     run('publish', async () => {
@@ -152,6 +170,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         deadline: fromLocalInput(deadline),
         openingPrice: Number(openingPrice),
         poolUserIds: pool.map((p) => p.id),
+        allowExempt: exemptInPool.length > 0 && allowExempt,
       });
       toast(r.forced ? 'היה פושט רגל בפוטנציאל: התורנות שובצה אוטומטית' : 'המכרז נפתח');
       onCreated();
@@ -174,13 +193,13 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         </Field>
         <Field
           label="מחיר פתיחה (שיבולים)"
-          hint={
+          hint={`הסכום המקסימלי שאפשר להציע. ${
             type?.openingPrice === null || type?.openingPrice === undefined
               ? 'לסוג הזה אין מחיר ברירת מחדל. אפשר לקבוע אחד במסך ההגדרות.'
               : openingPrice.trim() === String(type.openingPrice)
                 ? 'ברירת המחדל של הסוג. שינוי כאן חל רק על המכרז הזה.'
                 : `ברירת המחדל של הסוג: ${fmtNum(type.openingPrice)}. השינוי חל רק על המכרז הזה.`
-          }
+          }`}
         >
           <Input type="number" inputMode="numeric" min={0} step={1} value={openingPrice} onChange={(e) => setOpeningPrice(e.target.value)} />
         </Field>
@@ -209,12 +228,22 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
           </p>
         </div>
         <p className="text-xs text-gray-500">
-          כדי להכניס קבוצה: סננו (למשל ענף ודרגה) ולחצו ״הוספת כל המסוננים״. אפשר לחזור על זה עם סינון אחר, ולהוציא אנשים או קבוצות באותה דרך. מי שפטור מסוג התורנות הזה לא ניתן לבחירה.
+          כדי להכניס קבוצה: סננו (למשל ענף ודרגה) ולחצו ״הוספת כל המסוננים״. אפשר לחזור על זה עם סינון אחר, ולהוציא אנשים או קבוצות באותה דרך. מי שפטור מסוג התורנות הזה מסומן בצהוב ולא נכנס בהוספה קבוצתית: אפשר להוסיף אותו בלחיצה עליו, ואז לאשר.
         </p>
         <TransferList people={people} selected={selected} onChange={setSelected} order={orderOf(lists)} emptyChosen="לא נבחר אף אחד: כל הזמינים ישתתפו" />
       </div>
+      <ExemptWarning
+        names={exemptInPool.map((p) => p.name)}
+        confirmed={allowExempt}
+        onConfirm={setAllowExempt}
+        onRemove={() => setSelected(new Set([...selected].filter((id) => !exemptInPool.some((p) => p.id === id))))}
+      />
       <BankruptWarning names={pool.filter((p) => p.bankrupt).map((p) => p.name)} />
-      <Button busy={busy === 'publish'} disabled={pool.length < 2 || !type || !priceValid || !deadline} onClick={() => void publish()}>
+      <Button
+        busy={busy === 'publish'}
+        disabled={pool.length < 2 || !type || !priceValid || !deadline || (exemptInPool.length > 0 && !allowExempt)}
+        onClick={() => void publish()}
+      >
         {everyone ? `פרסום לכל הזמינים (${pool.length})` : `פרסום לנבחרים (${pool.length})`}
       </Button>
     </Card>
@@ -325,6 +354,7 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
                   {p.source === 'auto' && ' · אוטו'}
                 </span>
               )}
+              {p.exemptOk && <Badge tone="amber">פטור, צורף באישור</Badge>}
               {p.userId === a.winnerId && <span className="text-xs text-emerald-700">זוכה</span>}
             </li>
           ))}
@@ -420,6 +450,8 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
   const remove = [...original].filter((id) => !selected.has(id));
   const losingBids = a.pool.filter((p) => remove.includes(p.userId) && p.hasBid).length;
   const finalSize = original.size + add.length - remove.length;
+  const addedExempt = people.filter((p) => p.exempt && add.includes(p.id));
+  const [allowExempt, setAllowExempt] = useState(false);
 
   return (
     <Modal title="עריכת פוטנציאל" wide onClose={onClose}>
@@ -431,15 +463,21 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
           {losingBids > 0 && <span className="text-amber-700"> · {losingBids} מהמוסרים כבר הגישו הצעה, והיא תימחק</span>}
         </p>
         {finalSize < 2 && <ErrorBox error="בפוטנציאל צריכים להישאר לפחות שני אנשים" />}
+        <ExemptWarning
+          names={addedExempt.map((p) => p.name)}
+          confirmed={allowExempt}
+          onConfirm={setAllowExempt}
+          onRemove={() => setSelected(new Set([...selected].filter((id) => !addedExempt.some((p) => p.id === id))))}
+        />
         <div className="flex gap-2">
           <Button
-            disabled={finalSize < 2 || (remove.length === 0 && add.length === 0)}
+            disabled={finalSize < 2 || (remove.length === 0 && add.length === 0) || (addedExempt.length > 0 && !allowExempt)}
             busy={busy === 'save'}
             onClick={() =>
               void run(
                 'save',
                 async () => {
-                  await api('POST', `/api/admin/auctions/${a.id}/pool`, { add, remove });
+                  await api('POST', `/api/admin/auctions/${a.id}/pool`, { add, remove, allowExempt: addedExempt.length > 0 && allowExempt });
                   await onSaved();
                   onClose();
                 },

@@ -148,7 +148,10 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
   const closed = msLeft <= 0;
   const value = amount === '' ? null : Number(amount);
   const tooHigh = value !== null && a.myBid !== null && value >= a.myBid;
-  const invalid = value === null || !Number.isInteger(value) || value < 0 || tooHigh;
+  // The opening price is the most anyone can ask for the duty.
+  const overCap = value !== null && a.openingPrice !== null && value > a.openingPrice;
+  const invalid = value === null || !Number.isInteger(value) || value < 0 || tooHigh || overCap;
+  const maxBid = Math.min(a.myBid === null ? Infinity : a.myBid - 1, a.openingPrice ?? Infinity);
   const payers = a.poolSize - 1;
 
   const submit = (e: React.FormEvent) => {
@@ -178,7 +181,7 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         {a.description && <p className="whitespace-pre-line text-sm text-gray-600">{a.description}</p>}
         <p className="text-xs text-gray-400">
           מועד אחרון: {fmtDateTime(a.deadline)}
-          {a.openingPrice !== null && ` · מחיר פתיחה: ${fmtNum(a.openingPrice)} שיבולים`}
+          {a.openingPrice !== null && ` · מחיר פתיחה, והמקסימום להצעה: ${fmtNum(a.openingPrice)} שיבולים`}
         </p>
       </div>
 
@@ -221,8 +224,8 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
               inputMode="numeric"
               min={0}
               step={1}
-              max={a.myBid === null ? undefined : a.myBid - 1}
-              placeholder={a.myBid === null ? 'כמה שיבולים תרצה לקבל?' : `פחות מ-${a.myBid}`}
+              max={Number.isFinite(maxBid) ? maxBid : undefined}
+              placeholder={a.myBid !== null ? `פחות מ-${a.myBid}` : a.openingPrice !== null ? `עד ${a.openingPrice} שיבולים` : 'כמה שיבולים תרצה לקבל?'}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               className="flex-1"
@@ -232,7 +235,9 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
             </Button>
           </div>
           <p className="text-xs text-gray-500">
-            {tooHigh
+            {overCap
+              ? `מחיר הפתיחה הוא המקסימום: אפשר להציע עד ${fmtNum(a.openingPrice)} שיבולים.`
+              : tooHigh
               ? 'אפשר רק להוריד הצעה, לא להעלות.'
               : value !== null && !invalid && payers > 0
                 ? `אם תזכה ב-${fmtNum(value)}, כל אחד מ-${payers} האחרים ישלם כ-${fmtNum(Math.round((value / payers) * 100) / 100)}.`

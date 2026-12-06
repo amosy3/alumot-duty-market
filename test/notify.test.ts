@@ -138,7 +138,7 @@ describe('email notices', () => {
     expect(m.text.startsWith('שלום דנה,')).toBe(true);
     expect(m.text).toContain('ניקיון המטבח\r\nסוג תורנות: תורנות גנרית');
     expect(m.text).toContain('מועד אחרון להצעות: יום רביעי, 2 בדצמבר בשעה 10:00');
-    expect(m.text).toContain('מחיר פתיחה: 10 שיבולים');
+    expect(m.text).toContain('מחיר פתיחה, והמקסימום להצעה: 10 שיבולים');
     expect(m.text).toContain('להגשת הצעה: https://duty.example/');
     expect(m.text).toContain('כדאי להוסיף את הכתובת bot@test.com לאנשי הקשר');
     expect(m.html).toContain('dir="rtl"');

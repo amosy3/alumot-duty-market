@@ -7,7 +7,7 @@ export interface Person {
   branch: string | null;
   rank: string | null;
   serviceStatus: string | null;
-  /** Has an approved exemption from this duty type: cannot be added. */
+  /** Has an approved exemption from this duty type: marked, left out of bulk adds, and added only one by one. */
   exempt: boolean;
   bankrupt: boolean;
   /** Free-text exemptions the person wrote; shown so staff can judge general exemptions. */
@@ -63,7 +63,7 @@ export function TransferList({
   const availShown = available.filter((p) => matches(p, availFilters));
   const chosenShown = chosen.filter((p) => matches(p, chosenFilters));
   const addable = availShown.filter((p) => !p.exempt);
-  const markedAvail = addable.filter((p) => availMarks.has(p.id)).map((p) => p.id);
+  const markedAvail = availShown.filter((p) => availMarks.has(p.id)).map((p) => p.id);
   const markedChosen = chosenShown.filter((p) => chosenMarks.has(p.id)).map((p) => p.id);
 
   const add = (ids: number[]) => {
@@ -87,7 +87,7 @@ export function TransferList({
       <Panel
         title={`זמינים (${available.length})`}
         rows={availShown}
-        blockExempt
+        exemptByHand
         marks={availMarks}
         setMarks={setAvailMarks}
         filters={availFilters}
@@ -102,7 +102,7 @@ export function TransferList({
           הוספת המסומנים{markedAvail.length > 0 && ` (${markedAvail.length})`} <Arrow add />
         </Button>
         <Button kind="secondary" disabled={!addable.length} onClick={() => add(addable.map((p) => p.id))}>
-          הוספת כל המסוננים ({addable.length}) <Arrow add all />
+          הוספת כל המסוננים ({addable.length}){addable.length < availShown.length && ', בלי פטורים'} <Arrow add all />
         </Button>
         <Button kind="secondary" disabled={!markedChosen.length} onClick={() => remove(markedChosen)}>
           <Arrow /> הסרת המסומנים{markedChosen.length > 0 && ` (${markedChosen.length})`}
@@ -144,7 +144,7 @@ function Panel({
   title,
   tone,
   rows,
-  blockExempt,
+  exemptByHand,
   marks,
   setMarks,
   filters,
@@ -157,7 +157,8 @@ function Panel({
   title: string;
   tone?: 'green';
   rows: Person[];
-  blockExempt?: boolean;
+  /** "Select all" leaves exempt people out: each is picked on purpose. */
+  exemptByHand?: boolean;
   marks: Set<number>;
   setMarks: (s: Set<number>) => void;
   filters: Filters;
@@ -167,8 +168,7 @@ function Panel({
   empty: string;
   options: { branches: Opt; ranks: Opt; statuses: Opt };
 }) {
-  const blocked = (p: Person) => !!blockExempt && p.exempt;
-  const markable = rows.filter((p) => !blocked(p));
+  const markable = rows.filter((p) => !(exemptByHand && p.exempt));
   const set = (patch: Partial<Filters>) => setFilters({ ...filters, ...patch });
   const toggle = (id: number) => {
     const next = new Set(marks);
@@ -208,17 +208,17 @@ function Panel({
         {rows.map((p) => (
           <li
             key={p.id}
-            onClick={() => !blocked(p) && toggle(p.id)}
-            onDoubleClick={() => !blocked(p) && onMove(p.id)}
-            className={`flex select-none items-start gap-2 px-2 py-1.5 ${
-              blocked(p) ? 'cursor-not-allowed opacity-50' : marks.has(p.id) ? 'cursor-pointer bg-emerald-50' : 'cursor-pointer hover:bg-gray-50'
+            onClick={() => toggle(p.id)}
+            onDoubleClick={() => onMove(p.id)}
+            className={`flex cursor-pointer select-none items-start gap-2 px-2 py-1.5 ${
+              marks.has(p.id) ? 'bg-emerald-50' : p.exempt ? 'bg-amber-50/60 hover:bg-amber-50' : 'hover:bg-gray-50'
             }`}
           >
-            <input type="checkbox" readOnly tabIndex={-1} disabled={blocked(p)} checked={marks.has(p.id)} className="mt-1 h-4 w-4 shrink-0 accent-emerald-600" />
+            <input type="checkbox" readOnly tabIndex={-1} checked={marks.has(p.id)} className="mt-1 h-4 w-4 shrink-0 accent-emerald-600" />
             <span className="min-w-0 flex-1">
               <span className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-medium">{p.name}</span>
-                {p.exempt && <Badge>פטור מהסוג הזה</Badge>}
+                {p.exempt && <Badge tone="amber">פטור מהסוג הזה</Badge>}
                 {p.bankrupt && <Badge tone="red">פושט רגל</Badge>}
               </span>
               <span className="block text-xs text-gray-500">{[p.branch, p.rank, p.serviceStatus].filter(Boolean).join(' · ')}</span>

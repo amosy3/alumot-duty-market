@@ -243,17 +243,29 @@ describe('bankruptcy, forced allocation and corrections', () => {
     expect(a).toMatchObject({ method: 'forced', winnerId: ids[users[1]], price: 12 });
   });
 
-  it('exempt users cannot be put in the pool', async () => {
-    const r = await call(ADMIN, 'POST', '/api/admin/auctions', {
+  it('someone exempt goes into a pool only when staff confirm it, and is marked there', async () => {
+    const body = {
       dutyTypeId: lists.dutyTypes[2].id,
       title: 'גנרית',
       description: '',
       dutyStart: null,
       dutyEnd: null,
       deadline: iso(clock + 3600_000),
+      openingPrice: 5,
       poolUserIds: [ids[users[0]], ids[users[3]]],
-    });
-    expect(r.status).toBe(400);
+    };
+    const warned = await call<{ error: string }>(ADMIN, 'POST', '/api/admin/auctions', body);
+    expect(warned.status).toBe(409);
+    expect(warned.data.error).toBe('פטורים מסוג התורנות הזה: משתמש 4. כדי לכלול אותם צריך לאשר.');
+
+    const ok = await call<{ id: string }>(ADMIN, 'POST', '/api/admin/auctions', { ...body, allowExempt: true });
+    expect(ok.status).toBe(200);
+    const a = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data.find((x) => x.id === ok.data.id)!;
+    expect(a.pool.map((p) => [p.userId, p.exemptOk]).sort()).toEqual([
+      [ids[users[0]], false],
+      [ids[users[3]], true],
+    ].sort());
+    expect((await call(ADMIN, 'POST', `/api/admin/auctions/${ok.data.id}/cancel`)).status).toBe(200);
   });
 
   it('voiding a result reverses its transfers', async () => {

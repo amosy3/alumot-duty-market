@@ -34,6 +34,12 @@ it('upgrades a v1 database in place', async () => {
   // Production is at v5 by now; add what v2–v5 brought, and an email still waiting, before the last step.
   for (const v of [1, 2, 3, 4]) await db.batch(MIGRATIONS[v].map((s) => db.prepare(s)));
   await db.batch([
+    db.prepare(
+      `INSERT INTO auctions (id, duty_type_id, title, deadline, status, created_at, opening_price_cents)
+       VALUES ('a2', 1, 'פתוח', '2026-12-30T00:00:00.000Z', 'open', '2026-12-01T00:00:00.000Z', 2000)`,
+    ),
+    db.prepare(`INSERT INTO auction_pool (auction_id, user_id) VALUES ('a2', 1)`),
+    db.prepare(`INSERT INTO bids (auction_id, user_id, amount, source, updated_at) VALUES ('a2', 1, 75, 'manual', '2026-12-01T00:00:00.000Z')`),
     db.prepare(`UPDATE meta SET value = '5' WHERE key = 'schema_version'`),
     db.prepare(
       `INSERT INTO outbox (id, dedupe, kind, auction_id, created_at, next_at, done_to)
@@ -64,6 +70,9 @@ it('upgrades a v1 database in place', async () => {
     .first<{ id: number }>();
   expect(next?.id).toBe(8);
   expect(await db.prepare(`SELECT assignee_id FROM auctions WHERE id = 'a1'`).first()).toEqual({ assignee_id: null });
+  // v9: the opening price is the cap, also for a bid placed before it was.
+  expect(await db.prepare(`SELECT amount FROM bids WHERE auction_id = 'a2'`).first()).toEqual({ amount: 20 });
+  expect(await db.prepare(`SELECT exempt_ok FROM auction_pool WHERE auction_id = 'a2'`).first()).toEqual({ exempt_ok: 0 });
   const indexes = await db
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('ledger_user', 'ledger_auction', 'outbox_pending', 'handovers_one_open') ORDER BY name`)
     .all<{ name: string }>();

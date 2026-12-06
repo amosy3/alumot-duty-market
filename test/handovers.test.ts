@@ -115,7 +115,7 @@ describe('duty handovers', () => {
       ids[email] = (await call<{ me: Me }>(email, 'GET', '/api/me')).data.me.id;
       if (email !== ADMIN) await call(ADMIN, 'POST', `/api/admin/users/${ids[email]}/approve`, { exemptionDutyTypeIds: [] });
     }
-    await call(ADMIN, 'PATCH', `/api/admin/duty-types/${typeId()}`, { openingPrice: 10 });
+    await call(ADMIN, 'PATCH', `/api/admin/duty-types/${typeId()}`, { openingPrice: 40 }); // the most anyone can bid
     x = await closedAuction('שמירת שבת', [DANA, YOSSI, NOA, SHIR], [[DANA, 21], [YOSSI, 30]], 72);
     // Shir became exempt from this duty type after the auction: she can no longer take it.
     expect((await call(ADMIN, 'PATCH', `/api/admin/users/${ids[SHIR]}`, { exemptionDutyTypeIds: [typeId()] })).status).toBe(200);
@@ -302,5 +302,30 @@ describe('duty handovers', () => {
     expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[NOA]}/leave`)).status).toBe(200);
     expect((await dash(YOSSI)).handovers.mine).toHaveLength(0);
     expect((await offer(YOSSI, { auctionId: z })).status).toBe(200);
+  });
+
+  it('someone exempt whom staff put in the pool on purpose can take the duty (unlike someone who became exempt later)', async () => {
+    // Shir is exempt from this type; staff include her anyway.
+    const r = await call<{ id: string }>(ADMIN, 'POST', '/api/admin/auctions', {
+      dutyTypeId: typeId(),
+      title: 'שמירה עם פטורה',
+      description: '',
+      dutyStart: iso(clock + 100 * HOUR),
+      dutyEnd: null,
+      deadline: iso(clock + HOUR),
+      poolUserIds: [ids[DANA], ids[SHIR], ids[RON]],
+      allowExempt: true,
+    });
+    expect(r.status).toBe(200);
+    await call(DANA, 'POST', `/api/auctions/${r.data.id}/bid`, { amount: 12 });
+    clock += 2 * HOUR;
+    await closeDueAuctions(env.DB, iso(clock), rng);
+    await deliverOutbox(env.DB, env, mailer, iso(clock));
+    outbox.length = 0;
+    const o = await offer(DANA, { auctionId: r.data.id });
+    expect(o.status).toBe(200);
+    expect(recipients()).toEqual([RON, SHIR].sort()); // Shir hears of it too
+    expect((await dash(SHIR)).handovers.forMe.map((h) => h.id)).toEqual([o.data.id]);
+    expect((await call(SHIR, 'POST', `/api/handovers/${o.data.id}/accept`)).status).toBe(200);
   });
 });

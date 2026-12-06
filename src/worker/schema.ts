@@ -253,7 +253,16 @@ const V8: string[] = [
   `UPDATE email_checks SET created_at = COALESCE(sent_at, verified_at)`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8];
+// v9: the opening price is the most a duty can cost. Bids already above it in open auctions come down to it (bids
+// only ever go down). Staff may put someone exempt in a pool on purpose; the pool remembers that it was deliberate.
+const V9: string[] = [
+  `UPDATE bids SET amount = (SELECT a.opening_price_cents / 100 FROM auctions a WHERE a.id = bids.auction_id)
+   WHERE EXISTS (SELECT 1 FROM auctions a WHERE a.id = bids.auction_id AND a.status = 'open'
+     AND a.opening_price_cents IS NOT NULL AND bids.amount * 100 > a.opening_price_cents)`,
+  `ALTER TABLE auction_pool ADD COLUMN exempt_ok INTEGER NOT NULL DEFAULT 0`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 let ready: Promise<void> | null = null;
 

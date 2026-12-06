@@ -33,13 +33,16 @@ async function loadDuty(db: D1Database, auctionId: string): Promise<Duty> {
 
 const hasStarted = (dutyStart: string | null, now: string) => dutyStart !== null && dutyStart <= now;
 
-/** Active, in the auction's pool, and not exempt from its duty type. */
+/** Not exempt from the duty type, unless staff put them in this pool knowing it. */
+const NOT_EXEMPT = (type: string) =>
+  `(p.exempt_ok = 1 OR NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ${type} AND e.status = 'approved'))`;
+
+/** Active, in the auction's pool, and not exempt from its duty type (or included despite it). */
 async function canTake(db: D1Database, auctionId: string, dutyTypeId: number, userId: number): Promise<boolean> {
   const row = await first<{ ok: number }>(
     db,
     `SELECT 1 AS ok FROM auction_pool p JOIN users u ON u.id = p.user_id
-     WHERE p.auction_id = ?1 AND u.id = ?2 AND u.status = 'active'
-       AND NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved')`,
+     WHERE p.auction_id = ?1 AND u.id = ?2 AND u.status = 'active' AND ${NOT_EXEMPT('?3')}`,
     auctionId,
     userId,
     dutyTypeId,
@@ -66,8 +69,7 @@ export async function candidates(db: D1Database, user: UserRow, auctionId: strin
   return all(
     db,
     `SELECT u.id, u.full_name AS name FROM auction_pool p JOIN users u ON u.id = p.user_id
-     WHERE p.auction_id = ?1 AND u.status = 'active' AND u.id != ?2
-       AND NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved')
+     WHERE p.auction_id = ?1 AND u.status = 'active' AND u.id != ?2 AND ${NOT_EXEMPT('?3')}
      ORDER BY u.full_name`,
     auctionId,
     user.id,
@@ -373,8 +375,8 @@ export async function myHandovers(db: D1Database, user: UserRow, now: string): P
     `${HANDOVER_SELECT}
      WHERE h.status = 'open' AND h.from_user != ?1 AND (a.duty_start IS NULL OR a.duty_start > ?2)
        AND (h.target_user = ?1 OR (h.target_user IS NULL
-         AND EXISTS (SELECT 1 FROM auction_pool p WHERE p.auction_id = h.auction_id AND p.user_id = ?1)
-         AND NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = ?1 AND e.duty_type_id = a.duty_type_id AND e.status = 'approved')))
+         AND EXISTS (SELECT 1 FROM auction_pool p JOIN users u ON u.id = p.user_id
+           WHERE p.auction_id = h.auction_id AND p.user_id = ?1 AND ${NOT_EXEMPT('a.duty_type_id')})))
      ORDER BY COALESCE(a.duty_start, h.created_at)`,
     user.id,
     now,

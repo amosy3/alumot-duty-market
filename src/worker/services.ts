@@ -416,7 +416,8 @@ export async function placeBid(db: D1Database, u: UserRow, auctionId: string, am
     db,
     `INSERT INTO bids (auction_id, user_id, amount, source, updated_at)
      SELECT ?1, ?2, ?3, 'manual', ?4
-     WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open' AND deadline > ?4)
+     WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open' AND deadline > ?4
+         AND (opening_price_cents IS NULL OR ?3 * 100 <= opening_price_cents))
        AND EXISTS (SELECT 1 FROM auction_pool WHERE auction_id = ?1 AND user_id = ?2)
      ON CONFLICT(auction_id, user_id) DO UPDATE SET amount = excluded.amount, source = 'manual', updated_at = excluded.updated_at
      WHERE excluded.amount < bids.amount`,
@@ -426,9 +427,15 @@ export async function placeBid(db: D1Database, u: UserRow, auctionId: string, am
     now,
   );
   if (changed === 1) return;
-  const a = await first<{ status: string; deadline: string }>(db, `SELECT status, deadline FROM auctions WHERE id = ?`, auctionId);
+  const a = await first<{ status: string; deadline: string; opening_price_cents: number | null }>(
+    db,
+    `SELECT status, deadline, opening_price_cents FROM auctions WHERE id = ?`,
+    auctionId,
+  );
   if (!a) throw notFound('המכרז לא נמצא');
   if (a.status !== 'open' || a.deadline <= now) throw conflict('המכרז כבר נסגר');
+  if (a.opening_price_cents !== null && amount * 100 > a.opening_price_cents)
+    throw bad(`מחיר הפתיחה הוא הסכום המקסימלי: אפשר להציע עד ${fromCents(a.opening_price_cents)} שיבולים`);
   const inPool = await first(db, `SELECT 1 AS x FROM auction_pool WHERE auction_id = ? AND user_id = ?`, auctionId, u.id);
   if (!inPool) throw new HttpError(403, 'אתה לא בפוטנציאל של המכרז הזה');
   throw conflict('אפשר רק להוריד הצעה: הסכום חייב להיות נמוך מההצעה הקודמת שלך');
@@ -483,17 +490,19 @@ async function approvedExemptUserIds(db: D1Database, dutyTypeId: number): Promis
   return new Set(rows.map((r) => r.user_id));
 }
 
-async function refPrice(db: D1Database, dutyTypeId: number, openingCents: number): Promise<number> {
+/** The price with no bids (lottery, forced): from recent auctions of the type, and never above this auction's opening price. */
+async function refPrice(db: D1Database, dutyTypeId: number, openingCents: number | null): Promise<number> {
   const rows = await all<{ price_cents: number }>(
     db,
     `SELECT price_cents FROM auctions WHERE duty_type_id = ? AND status = 'closed' AND method = 'auction'
      ORDER BY closed_at DESC LIMIT 3`,
     dutyTypeId,
   );
-  return referencePriceCents(
+  const ref = referencePriceCents(
     rows.map((r) => r.price_cents),
-    openingCents,
+    openingCents ?? 0,
   );
+  return openingCents === null ? ref : Math.min(ref, openingCents);
 }
 
 const transfersJson = (t: Transfer[]) => JSON.stringify(t.map((x) => ({ u: x.userId, a: x.amountCents, k: x.kind })));
@@ -550,8 +559,10 @@ export async function createAuction(
   const missing = poolIds.filter((id) => !members.has(id));
   if (missing.length) throw bad('בפוטנציאל יש מי שאינו משתמש פעיל');
   const exempt = await approvedExemptUserIds(db, type.id);
-  const exemptInPool = poolIds.filter((id) => exempt.has(id)).map((id) => members.get(id)!.full_name);
-  if (exemptInPool.length) throw bad(`פטורים מסוג התורנות הזה: ${exemptInPool.join(', ')}`);
+  const exemptIds = poolIds.filter((id) => exempt.has(id));
+  // Exemptions are not always total: staff may include someone exempt, but only after seeing the warning.
+  if (exemptIds.length && input.allowExempt !== true)
+    throw conflict(`פטורים מסוג התורנות הזה: ${exemptIds.map((id) => members.get(id)!.full_name).join(', ')}. כדי לכלול אותם צריך לאשר.`);
 
   const pool = poolIds.map((id) => toPoolMember(members.get(id)!));
   const ref = await refPrice(db, type.id, openingCents);
@@ -582,7 +593,12 @@ export async function createAuction(
       forced ? now : null,
       openingCents,
     );
-  const insertPool = db.prepare(`INSERT INTO auction_pool (auction_id, user_id) SELECT ?, value FROM json_each(?)`).bind(id, poolJson);
+  const insertPool = db
+    .prepare(
+      `INSERT INTO auction_pool (auction_id, user_id, exempt_ok)
+       SELECT ?1, value, CASE WHEN value IN (SELECT value FROM json_each(?3)) THEN 1 ELSE 0 END FROM json_each(?2)`,
+    )
+    .bind(id, poolJson, JSON.stringify(exemptIds));
 
   if (forced) {
     await db.batch([
@@ -599,11 +615,13 @@ export async function createAuction(
       enqueueNotice(db, 'open', id, now),
       db
         .prepare(
+          // An automatic bid above the opening price is not placed.
           `INSERT OR IGNORE INTO bids (auction_id, user_id, amount, source, updated_at)
            SELECT ?1, ab.user_id, ab.amount, 'auto', ?2 FROM auto_bids ab
-           WHERE ab.duty_type_id = ?3 AND ab.enabled = 1 AND ab.user_id IN (SELECT value FROM json_each(?4))`,
+           WHERE ab.duty_type_id = ?3 AND ab.enabled = 1 AND ab.user_id IN (SELECT value FROM json_each(?4))
+             AND ab.amount * 100 <= ?5`,
         )
-        .bind(id, now, type.id, poolJson),
+        .bind(id, now, type.id, poolJson, openingCents),
     ]);
   }
   return { id, forced: forced !== null };
@@ -612,10 +630,10 @@ export async function createAuction(
 // ---------------------------------------------------------------- auctions: change
 
 /** Pool edits after publishing: removed people lose their bid, added people can bid. No forced allocation. */
-export async function editPool(db: D1Database, auctionId: string, addInput: unknown, removeInput: unknown, now: string) {
-  const a = await first<{ status: string; duty_type_id: number }>(
+export async function editPool(db: D1Database, auctionId: string, addInput: unknown, removeInput: unknown, now: string, allowExempt = false) {
+  const a = await first<{ status: string; duty_type_id: number; opening_price_cents: number | null }>(
     db,
-    `SELECT status, duty_type_id FROM auctions WHERE id = ?`,
+    `SELECT status, duty_type_id, opening_price_cents FROM auctions WHERE id = ?`,
     auctionId,
   );
   if (!a) throw notFound('המכרז לא נמצא');
@@ -625,23 +643,29 @@ export async function editPool(db: D1Database, auctionId: string, addInput: unkn
   const exempt = await approvedExemptUserIds(db, a.duty_type_id);
   const add = idList(addInput).filter((id) => !current.has(id));
   const remove = idList(removeInput).filter((id) => current.has(id));
-  for (const id of add) {
-    if (!members.has(id)) throw bad('אפשר להוסיף רק משתמשים פעילים');
-    if (exempt.has(id)) throw bad(`${members.get(id)!.full_name} פטור מסוג התורנות הזה`);
-  }
+  for (const id of add) if (!members.has(id)) throw bad('אפשר להוסיף רק משתמשים פעילים');
+  const exemptIds = add.filter((id) => exempt.has(id));
+  if (exemptIds.length && !allowExempt)
+    throw conflict(`פטורים מסוג התורנות הזה: ${exemptIds.map((id) => members.get(id)!.full_name).join(', ')}. כדי להוסיף אותם צריך לאשר.`);
   if (current.size - remove.length + add.length < MIN_POOL) throw bad('בפוטנציאל צריכים להישאר לפחות שני אנשים');
   const guard = `EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open')`;
   await db.batch([
     db.prepare(`DELETE FROM bids WHERE auction_id = ?1 AND user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`).bind(auctionId, JSON.stringify(remove)),
     db.prepare(`DELETE FROM auction_pool WHERE auction_id = ?1 AND user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`).bind(auctionId, JSON.stringify(remove)),
-    db.prepare(`INSERT OR IGNORE INTO auction_pool (auction_id, user_id) SELECT ?1, value FROM json_each(?2) WHERE ${guard}`).bind(auctionId, JSON.stringify(add)),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO auction_pool (auction_id, user_id, exempt_ok)
+         SELECT ?1, value, CASE WHEN value IN (SELECT value FROM json_each(?3)) THEN 1 ELSE 0 END FROM json_each(?2) WHERE ${guard}`,
+      )
+      .bind(auctionId, JSON.stringify(add), JSON.stringify(exemptIds)),
     db
       .prepare(
         `INSERT OR IGNORE INTO bids (auction_id, user_id, amount, source, updated_at)
          SELECT ?1, ab.user_id, ab.amount, 'auto', ?3 FROM auto_bids ab
-         WHERE ab.duty_type_id = ?4 AND ab.enabled = 1 AND ab.user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`,
+         WHERE ab.duty_type_id = ?4 AND ab.enabled = 1 AND ab.user_id IN (SELECT value FROM json_each(?2)) AND ${guard}
+           AND (?5 IS NULL OR ab.amount * 100 <= ?5)`,
       )
-      .bind(auctionId, JSON.stringify(add), now, a.duty_type_id),
+      .bind(auctionId, JSON.stringify(add), now, a.duty_type_id, a.opening_price_cents),
     ...(add.length ? [enqueueNotice(db, 'added', auctionId, now, WHEN_OPEN, [], add)] : []),
   ]);
 }
@@ -696,6 +720,7 @@ export async function closeAuction(
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id WHERE a.id = ?`,
     auctionId,
   );
+  const cap = (amount: number) => (a?.opening_price_cents == null ? amount : Math.min(amount, a.opening_price_cents / 100));
   const pool = (await poolOf(db, auctionId)).map(toPoolMember);
   if (!a || pool.length < MIN_POOL) {
     await db.batch([
@@ -707,10 +732,10 @@ export async function closeAuction(
     return 'cancelled';
   }
   const bids = await all<{ user_id: number; amount: number }>(db, `SELECT user_id, amount FROM bids WHERE auction_id = ?`, auctionId);
-  const ref = await refPrice(db, a.duty_type_id, a.opening_price_cents ?? 0);
+  const ref = await refPrice(db, a.duty_type_id, a.opening_price_cents);
   const outcome = resolveClose(
     pool,
-    bids.map((b) => ({ userId: b.user_id, amount: b.amount })),
+    bids.map((b) => ({ userId: b.user_id, amount: cap(b.amount) })),
     ref,
     rng,
   );
@@ -820,9 +845,10 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
     branch: string | null;
     amount: number | null;
     source: 'manual' | 'auto' | null;
+    exempt_ok: number;
   }>(
     db,
-    `SELECT p.auction_id, u.id AS user_id, u.full_name AS name, u.branch, b.amount, b.source
+    `SELECT p.auction_id, u.id AS user_id, u.full_name AS name, u.branch, b.amount, b.source, p.exempt_ok
      FROM auction_pool p JOIN users u ON u.id = p.user_id
      LEFT JOIN bids b ON b.auction_id = p.auction_id AND b.user_id = p.user_id
      WHERE p.auction_id IN (SELECT id FROM auctions ORDER BY created_at DESC LIMIT 100)
@@ -859,6 +885,7 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
         hasBid: p.amount !== null,
         bid: showAmounts ? p.amount : null,
         source: p.source,
+        exemptOk: p.exempt_ok === 1,
       })),
       createdByName: a.created_by_name,
       createdAt: a.created_at,

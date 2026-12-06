@@ -22,6 +22,7 @@ export function Profile({ me }: { me: Me }) {
 
   if (!lists || !bids) return error ? <ErrorBox error={error} /> : <Loading />;
   const typeName = (id: number) => lists.dutyTypes.find((d) => d.id === id)?.name ?? '';
+  const openingOf = (id: number) => lists?.dutyTypes.find((d) => d.id === id)?.openingPrice ?? null;
   const update = (id: number, patch: Partial<AutoBid>) => setBids((bs) => bs!.map((b) => (b.dutyTypeId === id ? { ...b, ...patch } : b)));
 
   return (
@@ -92,7 +93,16 @@ export function Profile({ me }: { me: Me }) {
           <div className="divide-y divide-gray-100">
             {bids.map((b) => (
               <div key={b.dutyTypeId} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <span className="min-w-40 font-medium">{typeName(b.dutyTypeId)}</span>
+                <span className="min-w-40">
+                  <span className="block font-medium">{typeName(b.dutyTypeId)}</span>
+                  {openingOf(b.dutyTypeId) !== null && (
+                    <span className={`block text-xs ${b.amount !== null && b.amount > openingOf(b.dutyTypeId)! ? 'text-amber-700' : 'text-gray-500'}`}>
+                      {b.amount !== null && b.amount > openingOf(b.dutyTypeId)!
+                        ? `גבוה ממחיר הפתיחה (${openingOf(b.dutyTypeId)}): לא תוגש במכרז שהמקסימום שלו נמוך ממנה`
+                        : `מחיר פתיחה: ${openingOf(b.dutyTypeId)}`}
+                    </span>
+                  )}
+                </span>
                 <div className="flex items-center gap-3">
                   <Input
                     type="number"
