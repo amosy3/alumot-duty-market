@@ -49,6 +49,8 @@ export const LEDGER_LABEL: Record<LedgerKind, string> = {
   leave: 'עזיבה',
   adjust: 'תיקון ידני',
   void: 'ביטול תוצאה',
+  handover: 'העברת תורנות',
+  bonus: 'בונוס החלפה',
 };
 
 export const ROLE_LABEL: Record<Role, string> = { user: 'משתמש', officer: 'אחראי תורנויות', admin: 'מנהל' };

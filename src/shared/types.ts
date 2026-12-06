@@ -5,7 +5,8 @@ export type Role = 'user' | 'officer' | 'admin';
 export type UserStatus = 'new' | 'pending' | 'active' | 'rejected' | 'left';
 export type AuctionStatus = 'open' | 'closed' | 'cancelled' | 'void';
 export type Method = 'auction' | 'forced' | 'lottery';
-export type LedgerKind = 'grant' | 'win' | 'share' | 'leave' | 'adjust' | 'void';
+export type LedgerKind = 'grant' | 'win' | 'share' | 'leave' | 'adjust' | 'void' | 'handover' | 'bonus';
+export type HandoverStatus = 'open' | 'done' | 'declined' | 'cancelled' | 'expired' | 'undone';
 export type ListKind = 'branch' | 'rank' | 'service_status';
 
 export interface ListItem {
@@ -89,10 +90,38 @@ export interface ClosedAuctionView {
   method: Method | null;
   winnerId: number | null;
   winnerName: string | null;
+  /** Who does the duty now: the winner, or whoever took it over. */
+  holderId: number | null;
+  holderName: string | null;
   price: number | null;
   bidCount: number;
   closedAt: string | null;
   note: string | null;
+}
+
+/** A duty passed (or offered) from one person to another, with its price and an optional bonus. */
+export interface HandoverView {
+  id: number;
+  auctionId: string;
+  title: string;
+  dutyTypeName: string;
+  dutyStart: string | null;
+  dutyEnd: string | null;
+  /** The duty's price, which moves with it. */
+  price: number;
+  bonus: number;
+  note: string;
+  fromId: number;
+  fromName: string;
+  /** A personal request; null = the swap board (the whole pool). */
+  targetId: number | null;
+  targetName: string | null;
+  toId: number | null;
+  toName: string | null;
+  status: HandoverStatus;
+  byStaff: boolean;
+  createdAt: string;
+  decidedAt: string | null;
 }
 
 export interface Dashboard {
@@ -100,6 +129,8 @@ export interface Dashboard {
   open: OpenAuctionView[];
   myDuties: ClosedAuctionView[];
   recent: ClosedAuctionView[];
+  /** Open handovers: the ones I offered, and the ones I can take. */
+  handovers: { mine: HandoverView[]; forMe: HandoverView[] };
   serverTime: string;
 }
 
@@ -173,6 +204,10 @@ export interface AdminAuction {
   method: Method | null;
   winnerId: number | null;
   winnerName: string | null;
+  holderId: number | null;
+  holderName: string | null;
+  /** Handovers of this duty, newest first. */
+  handovers: HandoverView[];
   price: number | null;
   lowest: number | null;
   bidCount: number;

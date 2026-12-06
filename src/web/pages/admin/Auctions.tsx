@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AdminAuction, AdminUser, Lists, Me } from '../../../shared/types';
+import type { AdminAuction, AdminUser, HandoverView, Lists, Me } from '../../../shared/types';
 import { api } from '../../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, toLocalInput } from '../../format';
 import { type Person, TransferList } from '../../TransferList';
@@ -240,6 +240,7 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
   const { busy, run } = useAction();
   const [editing, setEditing] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [reassigning, setReassigning] = useState(false);
   const isAdmin = me.role === 'admin';
   const allBid = a.pool.length > 0 && a.pool.every((p) => p.hasBid);
   const msLeft = Date.parse(a.deadline) - Date.now();
@@ -288,11 +289,28 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
       ) : a.status !== 'cancelled' ? (
         <p className="text-sm">
           זוכה: <b>{a.winnerName}</b> · {fmtNum(a.price)} שיבולים · {fmtDateTime(a.closedAt)}
+          {a.status === 'closed' && a.holderId !== a.winnerId && (
+            <>
+              {' '}
+              · מבצע אחרי העברה: <b>{a.holderName}</b>
+            </>
+          )}
         </p>
       ) : (
         <p className="text-sm text-gray-500">{a.note}</p>
       )}
       {a.status === 'void' && a.note && <p className="text-sm text-red-600">סיבה: {a.note}</p>}
+      {a.handovers.length > 0 && (
+        <Handovers
+          a={a}
+          busy={busy}
+          onUndo={(h) =>
+            confirm(`לבטל את ההעברה מ${h.fromName} ל${h.toName}? התורנות וכל השיבולים שעברו יחזרו.`) &&
+            void act(`undo-${h.id}`, `/api/admin/handovers/${h.id}/undo`, undefined, 'ההעברה בוטלה')
+          }
+          onCancel={(h) => void act(`cancel-${h.id}`, `/api/handovers/${h.id}/cancel`, undefined, 'ההצעה בוטלה')}
+        />
+      )}
 
       <details className="rounded-xl bg-gray-50 px-3 py-2 text-sm">
         <summary className="cursor-pointer text-gray-600">פוטנציאל ({a.pool.length})</summary>
@@ -352,13 +370,29 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
           </>
         )}
         {a.status === 'closed' && (
-          <Button kind="danger" onClick={() => setVoiding(true)}>
-            ביטול תוצאה
-          </Button>
+          <>
+            <Button kind="secondary" onClick={() => setReassigning(true)}>
+              העברה למישהו אחר
+            </Button>
+            <Button kind="danger" onClick={() => setVoiding(true)}>
+              ביטול תוצאה
+            </Button>
+          </>
         )}
       </div>
 
       {editing && <EditPool a={a} users={users} lists={lists} onClose={() => setEditing(false)} onSaved={onChange} />}
+      {reassigning && (
+        <ReassignDialog
+          a={a}
+          users={users}
+          busy={busy === 'reassign'}
+          onClose={() => setReassigning(false)}
+          onConfirm={(userId) =>
+            void act('reassign', `/api/admin/auctions/${a.id}/reassign`, { userId }, 'התורנות הועברה').then((ok) => ok && setReassigning(false))
+          }
+        />
+      )}
       {voiding && (
         <VoidDialog
           busy={busy === 'void'}
@@ -419,6 +453,89 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
             ביטול
           </Button>
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+const HANDOVER_STATUS: Record<HandoverView['status'], { label: string; tone: 'gray' | 'green' | 'red' | 'amber' }> = {
+  open: { label: 'מחכה למחליף', tone: 'amber' },
+  done: { label: 'בוצעה', tone: 'green' },
+  declined: { label: 'נדחתה', tone: 'gray' },
+  cancelled: { label: 'בוטלה', tone: 'gray' },
+  expired: { label: 'פגה', tone: 'gray' },
+  undone: { label: 'בוטלה על ידי אחראי', tone: 'red' },
+};
+
+function handoverText(h: HandoverView): string {
+  const money = `${fmtNum(h.price)} שיבולים${h.bonus > 0 ? ` ובונוס ${fmtNum(h.bonus)}` : ''}`;
+  if (h.status === 'open') return h.targetId ? `בקשה אישית מ${h.fromName} ל${h.targetName} (${money})` : `מחפשים מחליף ל${h.fromName} בלוח (${money})`;
+  if (h.status === 'declined') return `הבקשה מ${h.fromName} ל${h.targetName} נדחתה`;
+  if (h.status === 'expired') return `ההצעה של ${h.fromName} פגה כשהתורנות התחילה`;
+  return `${h.byStaff ? 'העברת אחראי: ' : ''}מ${h.fromName} ל${h.toName} (${money})`;
+}
+
+/** Every handover of a duty, newest first. The latest completed one can be undone. */
+function Handovers({ a, busy, onUndo, onCancel }: { a: AdminAuction; busy: string | null; onUndo: (h: HandoverView) => void; onCancel: (h: HandoverView) => void }) {
+  return (
+    <div className="space-y-1.5 rounded-xl bg-gray-50 px-3 py-2 text-sm">
+      <p className="text-gray-600">העברות</p>
+      {a.handovers.map((h) => (
+        <div key={h.id} className="flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <span className="text-xs text-gray-400">{fmtDateTime(h.decidedAt ?? h.createdAt)} · </span>
+            {handoverText(h)}
+          </span>
+          <span className="flex items-center gap-1">
+            <Badge tone={HANDOVER_STATUS[h.status].tone}>{h.status === 'open' && h.targetId ? 'מחכה לתשובה' : HANDOVER_STATUS[h.status].label}</Badge>
+            {h.status === 'open' && (
+              <Button size="sm" kind="ghost" busy={busy === `cancel-${h.id}`} onClick={() => onCancel(h)}>
+                ביטול
+              </Button>
+            )}
+            {h.status === 'done' && a.status === 'closed' && h.toId === a.holderId && (
+              <Button size="sm" kind="danger" busy={busy === `undo-${h.id}`} onClick={() => onUndo(h)}>
+                ביטול ההעברה
+              </Button>
+            )}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ReassignDialog({
+  a,
+  users,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  a: AdminAuction;
+  users: AdminUser[];
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (userId: number) => void;
+}) {
+  const [userId, setUserId] = useState('');
+  const inPool = new Set(a.pool.map((p) => p.userId));
+  const options = toPeople(users, a.dutyTypeId)
+    .filter((p) => p.id !== a.holderId)
+    .map((p) => ({ value: p.id, label: `${p.name}${inPool.has(p.id) ? '' : ' · לא בפוטנציאל'}${p.exempt ? ' · פטור מהסוג' : ''}` }));
+  return (
+    <Modal title="העברת התורנות" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-gray-600">
+          התורנות עוברת מ{a.holderName} עם המחיר שלה: {fmtNum(a.price)} שיבולים יעברו מ{a.holderName} למי שתבחר. שניהם יקבלו מייל, והפעולה
+          תירשם ביומן עם השם שלך. אפשר לבחור כל משתמש פעיל, גם מחוץ לפוטנציאל.
+        </p>
+        <Field label="למי">
+          <Select value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="בחירה" options={options} />
+        </Field>
+        <Button busy={busy} disabled={!userId} onClick={() => onConfirm(Number(userId))}>
+          העברה
+        </Button>
       </div>
     </Modal>
   );

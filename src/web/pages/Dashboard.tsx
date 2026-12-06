@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClosedAuctionView, Dashboard as DashboardData, OpenAuctionView } from '../../shared/types';
 import { api } from '../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, METHOD_LABEL } from '../format';
+import { MyOffer, OfferModal, SwapCard } from '../Handovers';
 import { Badge, Button, Card, Empty, ErrorBox, Input, Loading, Section, useAction } from '../ui';
 
 const POLL_MS = 30_000;
@@ -11,6 +12,7 @@ export function Dashboard({ onBalanceChange }: { onBalanceChange: () => Promise<
   const [error, setError] = useState<string | null>(null);
   const [skew, setSkew] = useState(0);
   const [, setTick] = useState(0);
+  const [offering, setOffering] = useState<ClosedAuctionView | null>(null);
   const lastBalance = useRef<number | null>(null);
 
   const accept = useCallback(
@@ -49,6 +51,7 @@ export function Dashboard({ onBalanceChange }: { onBalanceChange: () => Promise<
   if (!data) return error ? <ErrorBox error={error} /> : <Loading />;
   const now = Date.now() + skew;
   const bankrupt = data.me.bankruptSince !== null;
+  const forMe = [...data.handovers.forMe].sort((x, y) => Number(y.targetId === data.me.id) - Number(x.targetId === data.me.id));
 
   return (
     <div className="space-y-8">
@@ -81,21 +84,47 @@ export function Dashboard({ onBalanceChange }: { onBalanceChange: () => Promise<
         )}
       </Section>
 
-      {data.myDuties.length > 0 && (
-        <Section title="התורנויות שלי">
-          <div className="grid gap-3 md:grid-cols-2">
-            {data.myDuties.map((a) => (
-              <Card key={a.id} className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="font-semibold">{a.title}</p>
-                  <p className="text-sm text-gray-500">{fmtRange(a.dutyStart, a.dutyEnd) || 'ללא מועד'}</p>
-                </div>
-                <Badge tone="green">+{fmtNum(a.price)} שיבולים</Badge>
-              </Card>
+      {forMe.length > 0 && (
+        <Section title="לוח ההחלפות">
+          <div className="grid gap-4 md:grid-cols-2">
+            {forMe.map((h) => (
+              <SwapCard key={h.id} h={h} meId={data.me.id} onDone={load} />
             ))}
           </div>
         </Section>
       )}
+
+      {data.myDuties.length > 0 && (
+        <Section title="התורנויות שלי">
+          <div className="grid gap-3 md:grid-cols-2">
+            {data.myDuties.map((a) => {
+              const offer = data.handovers.mine.find((h) => h.auctionId === a.id);
+              const started = a.dutyStart !== null && Date.parse(a.dutyStart) <= now;
+              return (
+                <Card key={a.id} className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="font-semibold">{a.title}</p>
+                      <p className="text-sm text-gray-500">{fmtRange(a.dutyStart, a.dutyEnd) || 'ללא מועד'}</p>
+                    </div>
+                    <Badge tone="green">+{fmtNum(a.price)} שיבולים</Badge>
+                  </div>
+                  {offer ? (
+                    <MyOffer h={offer} onDone={load} />
+                  ) : (
+                    !started && (
+                      <Button kind="secondary" size="sm" onClick={() => setOffering(a)}>
+                        העברה למישהו אחר
+                      </Button>
+                    )
+                  )}
+                </Card>
+              );
+            })}
+          </div>
+        </Section>
+      )}
+      {offering && <OfferModal duty={offering} balance={data.me.balance} onClose={() => setOffering(null)} onDone={load} />}
 
       <Section title="מכרזים שנסגרו">
         {data.recent.length === 0 ? (
@@ -244,6 +273,11 @@ export function ClosedCard({ a }: { a: ClosedAuctionView }) {
               <span className="text-gray-500">זוכה: </span>
               <span className={`font-semibold ${a.status === 'void' ? 'line-through' : ''}`}>{a.winnerName ?? '—'}</span>
             </p>
+            {a.status === 'closed' && a.holderId !== a.winnerId && (
+              <p className="text-gray-500">
+                התורנות הועברה ל<span className="font-semibold text-gray-900">{a.holderName}</span>
+              </p>
+            )}
             <p className="text-gray-500">
               מחיר זכייה: {fmtNum(a.price)} שיבולים
               {a.method && a.method !== 'auction' && ` (${METHOD_LABEL[a.method]})`}

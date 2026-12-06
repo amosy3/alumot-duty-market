@@ -42,14 +42,15 @@ import {
   type Transfer,
 } from './engine';
 import { HttpError, type Env } from './env';
+import { handoversOf, myHandovers } from './handovers';
 import { enqueueNotice, WHEN_LOCKED, WHEN_OPEN } from './notify';
 
 const STALE_LOCK_MS = 2 * 60 * 1000;
 const MAX_BID = 100_000;
 
-const bad = (msg: string) => new HttpError(400, msg);
-const notFound = (msg = 'לא נמצא') => new HttpError(404, msg);
-const conflict = (msg: string) => new HttpError(409, msg);
+export const bad = (msg: string) => new HttpError(400, msg);
+export const notFound = (msg = 'לא נמצא') => new HttpError(404, msg);
+export const conflict = (msg: string) => new HttpError(409, msg);
 
 // ---------------------------------------------------------------- users
 
@@ -95,7 +96,7 @@ async function exemptionsOf(db: D1Database, userId: number): Promise<Exemption[]
   return rows.map((r) => ({ dutyTypeId: r.duty_type_id, status: r.status }));
 }
 
-async function balanceCents(db: D1Database, userId: number): Promise<number> {
+export async function balanceCents(db: D1Database, userId: number): Promise<number> {
   const row = await first<{ b: number }>(db, `SELECT COALESCE(SUM(amount_cents), 0) AS b FROM ledger WHERE user_id = ?`, userId);
   return row?.b ?? 0;
 }
@@ -145,7 +146,7 @@ export async function getLists(db: D1Database): Promise<Lists> {
   };
 }
 
-function cleanText(value: unknown, field: string, max: number, required = true): string {
+export function cleanText(value: unknown, field: string, max: number, required = true): string {
   const s = typeof value === 'string' ? value.trim() : '';
   if (required && !s) throw bad(`חסר: ${field}`);
   if (s.length > max) throw bad(`${field}: ארוך מדי`);
@@ -254,6 +255,8 @@ interface ClosedRow {
   method: ClosedAuctionView['method'];
   winner_id: number | null;
   winner_name: string | null;
+  holder_id: number | null;
+  holder_name: string | null;
   price_cents: number | null;
   closed_at: string | null;
   note: string | null;
@@ -261,9 +264,11 @@ interface ClosedRow {
 }
 
 const CLOSED_SELECT = `SELECT a.id, a.title, a.description, d.name AS duty_type_name, a.duty_start, a.duty_end, a.status,
-    a.method, a.winner_id, w.full_name AS winner_name, a.price_cents, a.closed_at, a.note,
+    a.method, a.winner_id, w.full_name AS winner_name, COALESCE(a.assignee_id, a.winner_id) AS holder_id,
+    COALESCE(h.full_name, w.full_name) AS holder_name, a.price_cents, a.closed_at, a.note,
     (SELECT COUNT(*) FROM bids b WHERE b.auction_id = a.id) AS bid_count
-  FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id`;
+  FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id
+  LEFT JOIN users h ON h.id = a.assignee_id`;
 
 const toClosedView = (r: ClosedRow): ClosedAuctionView => ({
   id: r.id,
@@ -276,6 +281,8 @@ const toClosedView = (r: ClosedRow): ClosedAuctionView => ({
   method: r.method,
   winnerId: r.winner_id,
   winnerName: r.winner_name,
+  holderId: r.holder_id,
+  holderName: r.holder_name,
   price: fromCentsOrNull(r.price_cents),
   bidCount: r.bid_count,
   closedAt: r.closed_at,
@@ -340,7 +347,7 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
   const dayAgo = new Date(Date.parse(now) - 24 * 3600 * 1000).toISOString();
   const myDuties = await all<ClosedRow>(
     db,
-    `${CLOSED_SELECT} WHERE a.status = 'closed' AND a.winner_id = ? AND COALESCE(a.duty_end, a.duty_start, a.closed_at) >= ?
+    `${CLOSED_SELECT} WHERE a.status = 'closed' AND COALESCE(a.assignee_id, a.winner_id) = ? AND COALESCE(a.duty_end, a.duty_start, a.closed_at) >= ?
      ORDER BY COALESCE(a.duty_start, a.closed_at)`,
     u.id,
     dayAgo,
@@ -354,6 +361,7 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
     open,
     myDuties: myDuties.map(toClosedView),
     recent: recent.map(toClosedView),
+    handovers: await myHandovers(db, u, now),
     serverTime: now,
   };
 }
@@ -739,9 +747,15 @@ export async function voidAuction(db: D1Database, actor: UserRow, auctionId: str
       .prepare(
         `INSERT INTO ledger (user_id, amount_cents, kind, auction_id, note, created_by, created_at)
          SELECT user_id, -amount_cents, 'void', auction_id, ?1, ?2, ?3 FROM ledger
-         WHERE auction_id = ?4 AND kind IN ('win', 'share') AND EXISTS (SELECT 1 FROM auctions WHERE id = ?4 AND lock = ?5)`,
+         WHERE auction_id = ?4 AND kind IN ('win', 'share', 'handover', 'bonus') AND EXISTS (SELECT 1 FROM auctions WHERE id = ?4 AND lock = ?5)`,
       )
       .bind(note, actor.id, now, auctionId, token),
+    db
+      .prepare(
+        `UPDATE handovers SET status = 'cancelled', decided_at = ?1, decided_by = ?2
+         WHERE auction_id = ?3 AND status = 'open' AND EXISTS (SELECT 1 FROM auctions WHERE id = ?3 AND lock = ?4)`,
+      )
+      .bind(now, actor.id, auctionId, token),
     enqueueNotice(db, 'void', auctionId, now, WHEN_LOCKED, [token]),
     db.prepare(`UPDATE auctions SET status = 'void', note = ?, lock = NULL WHERE id = ? AND lock = ?`).bind(note, auctionId, token),
     db.prepare(BANKRUPTCY_REFRESH).bind(now),
@@ -780,6 +794,8 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
     method: AdminAuction['method'];
     winner_id: number | null;
     winner_name: string | null;
+    holder_id: number | null;
+    holder_name: string | null;
     price_cents: number | null;
     created_by_name: string | null;
     created_at: string;
@@ -789,12 +805,14 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
     db,
     `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline,
        COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
-       a.status, a.method, a.winner_id, w.full_name AS winner_name, a.price_cents, c.full_name AS created_by_name,
+       a.status, a.method, a.winner_id, w.full_name AS winner_name, COALESCE(a.assignee_id, a.winner_id) AS holder_id,
+       COALESCE(h.full_name, w.full_name) AS holder_name, a.price_cents, c.full_name AS created_by_name,
        a.created_at, a.closed_at, a.note
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id
-     LEFT JOIN users w ON w.id = a.winner_id LEFT JOIN users c ON c.id = a.created_by
+     LEFT JOIN users w ON w.id = a.winner_id LEFT JOIN users h ON h.id = a.assignee_id LEFT JOIN users c ON c.id = a.created_by
      ORDER BY a.created_at DESC LIMIT 100`,
   );
+  const handovers = await handoversOf(db, rows.map((a) => a.id));
   const poolRows = await all<{
     auction_id: string;
     user_id: number;
@@ -828,6 +846,9 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
       method: a.method,
       winnerId: a.winner_id,
       winnerName: a.winner_name,
+      holderId: a.holder_id,
+      holderName: a.holder_name,
+      handovers: handovers.get(a.id) ?? [],
       price: fromCentsOrNull(a.price_cents),
       lowest: amounts.length ? Math.min(...amounts) : null,
       bidCount: amounts.length,
@@ -877,7 +898,7 @@ export async function adminUsers(db: D1Database): Promise<AdminUser[]> {
   }));
 }
 
-async function getUser(db: D1Database, id: number): Promise<UserRow> {
+export async function getUser(db: D1Database, id: number): Promise<UserRow> {
   const u = await first<UserRow>(db, `SELECT * FROM users WHERE id = ?`, id);
   if (!u) throw notFound('המשתמש לא נמצא');
   return u;
@@ -982,6 +1003,9 @@ export async function leaveUser(db: D1Database, actor: UserRow, userId: number, 
     db.prepare(`UPDATE users SET status = 'left', left_at = ?, bankrupt_since = NULL WHERE id = ? AND status = 'active'`).bind(now, userId),
     db.prepare(`DELETE FROM bids WHERE user_id = ? AND auction_id IN (SELECT id FROM auctions WHERE status = 'open')`).bind(userId),
     db.prepare(`DELETE FROM auction_pool WHERE user_id = ? AND auction_id IN (SELECT id FROM auctions WHERE status = 'open')`).bind(userId),
+    db
+      .prepare(`UPDATE handovers SET status = 'cancelled', decided_at = ?1, decided_by = ?2 WHERE status = 'open' AND (from_user = ?3 OR target_user = ?3)`)
+      .bind(now, actor.id, userId),
   ]);
 }
 
@@ -1019,7 +1043,7 @@ export async function deleteListValue(db: D1Database, id: number): Promise<void>
   await run(db, `DELETE FROM lists WHERE id = ?`, id);
 }
 
-function priceCents(value: unknown): number | null {
+export function priceCents(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
   if (!Number.isInteger(n) || n < 0 || n > MAX_BID) throw bad('מחיר פתיחה: מספר שלם, 0 ומעלה');
@@ -1119,6 +1143,8 @@ const KIND_HE: Record<LedgerRow['kind'], string> = {
   leave: 'עזיבה',
   adjust: 'תיקון',
   void: 'ביטול',
+  handover: 'העברת תורנות',
+  bonus: 'בונוס החלפה',
 };
 
 export async function ledgerCsv(db: D1Database): Promise<string> {

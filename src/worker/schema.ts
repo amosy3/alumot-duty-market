@@ -162,7 +162,71 @@ const V4: string[] = [
 // v5: one personal message per recipient; each notice remembers who already got it, so a retry never sends twice.
 const V5: string[] = [`ALTER TABLE outbox ADD COLUMN done_to TEXT NOT NULL DEFAULT '[]'`];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5];
+// v6: duty handovers. The duty moves with its price (and an optional bonus) to someone from the pool.
+// SQLite cannot widen a CHECK, so ledger and outbox are rebuilt with the new kinds; every row keeps its id.
+const V6: string[] = [
+  `ALTER TABLE auctions ADD COLUMN assignee_id INTEGER REFERENCES users(id)`,
+  `CREATE TABLE IF NOT EXISTS handovers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    auction_id TEXT NOT NULL REFERENCES auctions(id),
+    from_user INTEGER NOT NULL REFERENCES users(id),
+    target_user INTEGER REFERENCES users(id),
+    to_user INTEGER REFERENCES users(id),
+    bonus_cents INTEGER NOT NULL DEFAULT 0 CHECK (bonus_cents >= 0),
+    price_cents INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','declined','cancelled','expired','undone')),
+    by_staff INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by INTEGER REFERENCES users(id),
+    undone_at TEXT,
+    undone_by INTEGER REFERENCES users(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS handovers_auction ON handovers(auction_id, status)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS handovers_one_open ON handovers(auction_id) WHERE status = 'open'`,
+  `CREATE TABLE ledger_v6 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('grant','win','share','leave','adjust','void','handover','bonus')),
+    auction_id TEXT REFERENCES auctions(id),
+    handover_id INTEGER REFERENCES handovers(id),
+    note TEXT,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+  )`,
+  `INSERT INTO ledger_v6 (id, user_id, amount_cents, kind, auction_id, note, created_by, created_at)
+   SELECT id, user_id, amount_cents, kind, auction_id, note, created_by, created_at FROM ledger`,
+  `DROP TABLE ledger`,
+  `ALTER TABLE ledger_v6 RENAME TO ledger`,
+  `CREATE INDEX IF NOT EXISTS ledger_user ON ledger(user_id)`,
+  `CREATE INDEX IF NOT EXISTS ledger_auction ON ledger(auction_id)`,
+  `CREATE TABLE outbox_v6 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedupe TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('open','added','closed','cancelled','void','swap_offer','swap_done','swap_declined','swap_undone')),
+    auction_id TEXT NOT NULL,
+    handover_id INTEGER,
+    user_ids TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','skipped','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    next_at TEXT NOT NULL,
+    claim TEXT,
+    claimed_at TEXT,
+    done_at TEXT,
+    last_error TEXT,
+    done_to TEXT NOT NULL DEFAULT '[]'
+  )`,
+  `INSERT INTO outbox_v6 (id, dedupe, kind, auction_id, user_ids, status, attempts, created_at, next_at, claim, claimed_at, done_at, last_error, done_to)
+   SELECT id, dedupe, kind, auction_id, user_ids, status, attempts, created_at, next_at, claim, claimed_at, done_at, last_error, done_to FROM outbox`,
+  `DROP TABLE outbox`,
+  `ALTER TABLE outbox_v6 RENAME TO outbox`,
+  `CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status, next_at)`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6];
 
 let ready: Promise<void> | null = null;
 

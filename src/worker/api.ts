@@ -6,6 +6,7 @@ import { HttpError, type Env } from './env';
 import { type Mailer, mailSettings } from './mailer';
 import { deliverOutbox, mailStatus, sendTestMail } from './notify';
 import { ensureSchema } from './schema';
+import * as handovers from './handovers';
 import * as svc from './services';
 
 type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
@@ -90,6 +91,34 @@ route('PUT', '/api/auto-bids', 'active', async (c) => {
 });
 
 // ---- duty officers and admins
+// ---- handovers: passing a duty on after the auction
+route('GET', '/api/duties/:id/candidates', 'active', async (c) => handovers.candidates(c.db, c.user, c.params[0]));
+route('POST', '/api/handovers', 'active', async (c) => handovers.offerHandover(c.db, c.user, await c.body(), c.now), true);
+route(
+  'POST',
+  '/api/handovers/:id/accept',
+  'active',
+  async (c) => {
+    await handovers.acceptHandover(c.db, c.user, intParam(c), c.now);
+    return ok;
+  },
+  true,
+);
+route(
+  'POST',
+  '/api/handovers/:id/decline',
+  'active',
+  async (c) => {
+    await handovers.declineHandover(c.db, c.user, intParam(c), c.now);
+    return ok;
+  },
+  true,
+);
+route('POST', '/api/handovers/:id/cancel', 'active', async (c) => {
+  await handovers.cancelHandover(c.db, c.user, intParam(c), c.now);
+  return ok;
+});
+
 route('GET', '/api/admin/users', 'staff', async (c) => svc.adminUsers(c.db));
 route('POST', '/api/admin/users/:id/approve', 'staff', async (c) => {
   const { exemptionDutyTypeIds, exemptionNote } = await c.body<{ exemptionDutyTypeIds: unknown; exemptionNote?: unknown }>();
@@ -177,6 +206,28 @@ route(
   async (c) => {
     const { note } = await c.body<{ note: unknown }>();
     await svc.voidAuction(c.db, c.user, c.params[0], note, c.now);
+    return ok;
+  },
+  true,
+);
+
+route(
+  'POST',
+  '/api/admin/auctions/:id/reassign',
+  'staff',
+  async (c) => {
+    const { userId } = await c.body<{ userId: unknown }>();
+    await handovers.reassignDuty(c.db, c.user, c.params[0], userId, c.now);
+    return ok;
+  },
+  true,
+);
+route(
+  'POST',
+  '/api/admin/handovers/:id/undo',
+  'staff',
+  async (c) => {
+    await handovers.undoHandover(c.db, c.user, intParam(c), c.now);
     return ok;
   },
   true,

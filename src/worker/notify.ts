@@ -10,7 +10,8 @@ import { mailSettings } from './mailer';
 import { composeMessage } from './mime';
 import type { Envelope } from './smtp';
 
-export type NoticeKind = 'open' | 'added' | 'closed' | 'cancelled' | 'void';
+export type NoticeKind = 'open' | 'added' | 'closed' | 'cancelled' | 'void' | SwapKind;
+export type SwapKind = 'swap_offer' | 'swap_done' | 'swap_declined' | 'swap_undone';
 
 /** Guard: the auction (?3) is still open. */
 export const WHEN_OPEN = `EXISTS (SELECT 1 FROM auctions WHERE id = ?3 AND status = 'open')`;
@@ -39,6 +40,24 @@ export function enqueueNotice(
     .bind(dedupe, kind, auctionId, userIds ? JSON.stringify(userIds) : null, now, ...guardParams);
 }
 
+/** The outbox row for a handover notice. `guard` may use ?4 (now), ?5 (the handover id) and ?6 on (guardParams). */
+export function enqueueSwapNotice(
+  db: D1Database,
+  kind: SwapKind,
+  auctionId: string,
+  handoverId: number,
+  now: string,
+  guard = '1',
+  guardParams: unknown[] = [],
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO outbox (dedupe, kind, auction_id, handover_id, created_at, next_at)
+       SELECT ?1, ?2, ?3, ?5, ?4, ?4 WHERE ${guard}`,
+    )
+    .bind(`${kind}:${handoverId}`, kind, auctionId, now, handoverId, ...guardParams);
+}
+
 // ---------------------------------------------------------------- delivery
 
 const MAX_ATTEMPTS = 5;
@@ -53,6 +72,7 @@ interface OutboxRow {
   id: number;
   kind: NoticeKind;
   auction_id: string;
+  handover_id: number | null;
   user_ids: string | null;
   attempts: number;
   /** Addresses already handled (sent, or refused for good), so a retry never sends twice. */
@@ -100,7 +120,7 @@ export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | n
     now,
     plus(now, -STALE_CLAIM_MS),
   );
-  const rows = await all<OutboxRow>(db, `SELECT id, kind, auction_id, user_ids, attempts, done_to FROM outbox WHERE claim = ? ORDER BY id`, token);
+  const rows = await all<OutboxRow>(db, `SELECT id, kind, auction_id, handover_id, user_ids, attempts, done_to FROM outbox WHERE claim = ? ORDER BY id`, token);
   if (rows.length === 0) return 0;
 
   let budget = maxMessages;
@@ -110,7 +130,7 @@ export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | n
       plans.push({ row, later: true });
       continue;
     }
-    const loaded = await loadNotice(db, row);
+    const loaded = row.kind.startsWith('swap_') ? await loadSwap(db, row, settings.siteUrl) : await loadNotice(db, row, settings.siteUrl);
     if ('skip' in loaded) {
       plans.push({ row, skip: loaded.skip });
       continue;
@@ -127,7 +147,7 @@ export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | n
       envelopes: batch.map((r) => ({
         from: settings.user,
         to: [r.email],
-        data: render(settings, noticeContent(row.kind, loaded.facts, settings.siteUrl, r), now, r),
+        data: render(settings, loaded.contentFor(r), now, r),
       })),
     });
   }
@@ -206,7 +226,9 @@ interface AuctionFacts {
   pool_size: number;
 }
 
-async function loadNotice(db: D1Database, row: OutboxRow): Promise<{ facts: AuctionFacts; recipients: Recipient[] } | { skip: string }> {
+type Loaded = { recipients: Recipient[]; contentFor: (r: Recipient) => Content } | { skip: string };
+
+async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Promise<Loaded> {
   const a = await first<AuctionFacts>(
     db,
     `SELECT a.title, a.description, d.name AS type_name, a.duty_start, a.duty_end, a.deadline, a.status, a.method, a.price_cents,
@@ -226,14 +248,154 @@ async function loadNotice(db: D1Database, row: OutboxRow): Promise<{ facts: Auct
          WHERE id IN (SELECT value FROM json_each(?)) AND status = 'active' AND notify_email = 1 ORDER BY id`,
         row.user_ids,
       )
-    : await all<Recipient>(
+    : // The pool, and anyone else whose balance this auction touched (someone a duty was handed to by staff).
+      await all<Recipient>(
         db,
-        `SELECT u.id, u.email, COALESCE(u.full_name, '') AS name FROM auction_pool p JOIN users u ON u.id = p.user_id
-         WHERE p.auction_id = ? AND u.status = 'active' AND u.notify_email = 1 ORDER BY u.id`,
+        `SELECT u.id, u.email, COALESCE(u.full_name, '') AS name FROM users u
+         WHERE u.id IN (SELECT user_id FROM auction_pool WHERE auction_id = ?1 UNION SELECT user_id FROM ledger WHERE auction_id = ?1)
+           AND u.status = 'active' AND u.notify_email = 1 ORDER BY u.id`,
         row.auction_id,
       );
   if (recipients.length === 0) return { skip: 'אין למי לשלוח' };
-  return { facts: a, recipients };
+  return { recipients, contentFor: (r) => noticeContent(row.kind, a, siteUrl, r) };
+}
+
+// ---------------------------------------------------------------- handover notices
+
+interface SwapFacts {
+  auction_id: string;
+  title: string;
+  type_name: string;
+  duty_type_id: number;
+  duty_start: string | null;
+  duty_end: string | null;
+  status: string;
+  price_cents: number;
+  bonus_cents: number;
+  note: string;
+  from_user: number;
+  from_name: string;
+  target_user: number | null;
+  target_name: string | null;
+  to_user: number | null;
+  to_name: string | null;
+  by_staff: number;
+}
+
+const ACTIVE_WITH_EMAIL = `u.status = 'active' AND u.notify_email = 1`;
+
+async function loadSwap(db: D1Database, row: OutboxRow, siteUrl: string): Promise<Loaded> {
+  const h = await first<SwapFacts>(
+    db,
+    `SELECT h.auction_id, a.title, d.name AS type_name, a.duty_type_id, a.duty_start, a.duty_end, h.status,
+       COALESCE(h.price_cents, a.price_cents, 0) AS price_cents, h.bonus_cents, h.note, h.from_user, f.full_name AS from_name,
+       h.target_user, t.full_name AS target_name, h.to_user, o.full_name AS to_name, h.by_staff
+     FROM handovers h JOIN auctions a ON a.id = h.auction_id JOIN duty_types d ON d.id = a.duty_type_id
+     JOIN users f ON f.id = h.from_user LEFT JOIN users t ON t.id = h.target_user LEFT JOIN users o ON o.id = h.to_user
+     WHERE h.id = ?`,
+    row.handover_id,
+  );
+  if (!h) return { skip: 'ההעברה לא נמצאה' };
+  if (row.kind === 'swap_offer' && h.status !== 'open') return { skip: 'ההצעה כבר לא פתוחה' };
+
+  const people = (sql: string, ...params: unknown[]) => all<Recipient>(db, sql, ...params);
+  const select = `SELECT u.id, u.email, COALESCE(u.full_name, '') AS name FROM users u`;
+  let recipients: Recipient[];
+  if (row.kind === 'swap_offer') {
+    recipients = h.target_user
+      ? await people(`${select} WHERE u.id = ? AND ${ACTIVE_WITH_EMAIL}`, h.target_user)
+      : await people(
+          `${select} JOIN auction_pool p ON p.user_id = u.id
+           WHERE p.auction_id = ?1 AND u.id != ?2 AND ${ACTIVE_WITH_EMAIL}
+             AND NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved')
+           ORDER BY u.id`,
+          h.auction_id,
+          h.from_user,
+          h.duty_type_id,
+        );
+  } else if (row.kind === 'swap_declined') {
+    recipients = await people(`${select} WHERE u.id = ? AND ${ACTIVE_WITH_EMAIL}`, h.from_user);
+  } else {
+    // Done or undone: both sides; staff hear about every completed handover.
+    recipients = await people(
+      `${select} WHERE ${ACTIVE_WITH_EMAIL} AND (u.id IN (?1, ?2) ${row.kind === 'swap_done' ? `OR u.role IN ('officer', 'admin')` : ''}) ORDER BY u.id`,
+      h.from_user,
+      h.to_user ?? h.from_user,
+    );
+  }
+  if (recipients.length === 0) return { skip: 'אין למי לשלוח' };
+  return { recipients, contentFor: (r) => swapContent(row.kind as SwapKind, h, siteUrl, r) };
+}
+
+function swapContent(kind: SwapKind, h: SwapFacts, siteUrl: string, r: Recipient): Content {
+  const site = siteUrl ? `${siteUrl}/` : '';
+  const hello = [greeting(r)];
+  const timing = h.duty_start ? [`מתי: ${fmtWhen(h.duty_start)}${h.duty_end ? ` עד ${fmtWhen(h.duty_end)}` : ''}`] : [];
+  const total = h.price_cents + h.bonus_cents;
+  const amounts =
+    h.bonus_cents > 0
+      ? `${fmtShibolim(total)}: מחיר התורנות, ${fmtShibolim(h.price_cents)}, ועוד בונוס של ${fmtShibolim(h.bonus_cents)}`
+      : `${fmtShibolim(h.price_cents)}, מחיר התורנות`;
+
+  if (kind === 'swap_offer') {
+    const personal = h.target_user !== null;
+    return {
+      subject: personal ? `בקשת החלפה: ${h.title}` : `מחפשים מחליף: ${h.title}`,
+      paragraphs: [
+        hello,
+        [personal ? `קיבלת בקשה מ${h.from_name} לקחת את התורנות ${h.title}.` : `מחפשים מחליף בתורנות ${h.title}, במקום ${h.from_name}.`],
+        [`סוג תורנות: ${h.type_name}`, ...timing, `מי שלוקח אותה מקבל ${amounts}.`, ...(h.note ? [`הערה: ${h.note}`] : [])],
+        [personal ? 'אפשר להסכים או לסרב בלוח הבקרה באתר.' : 'הראשון שמאשר באתר מקבל את התורנות.'],
+      ],
+      link: site ? { label: personal ? 'לבקשה באתר' : 'ללוח ההחלפות', url: site } : null,
+    };
+  }
+  if (kind === 'swap_declined') {
+    return {
+      subject: `בקשת ההחלפה נדחתה: ${h.title}`,
+      paragraphs: [hello, [`הבקשה שלך מ${h.target_name} לקחת את התורנות ${h.title} נדחתה.`, 'אפשר לבקש ממישהו אחר, או לפרסם אותה בלוח ההחלפות.']],
+      link: site ? { label: 'לאתר', url: site } : null,
+    };
+  }
+  if (kind === 'swap_undone') {
+    return {
+      subject: `העברת התורנות בוטלה: ${h.title}`,
+      paragraphs: [hello, [`אחראי התורנויות ביטל את העברת התורנות ${h.title} מ${h.from_name} ל${h.to_name}.`, `התורנות חזרה ל${h.from_name}, וכל השיבולים שעברו חזרו.`]],
+      link: site ? { label: 'לאתר', url: site } : null,
+    };
+  }
+  // done
+  if (r.id === h.to_user) {
+    return {
+      subject: `התורנות עברה אליך: ${h.title}`,
+      paragraphs: [
+        hello,
+        [h.by_staff ? `אחראי התורנויות העביר אליך את התורנות ${h.title}, במקום ${h.from_name}.` : `התורנות ${h.title} עברה אליך מ${h.from_name}.`, ...timing],
+        [`נכנסו ליתרה שלך ${amounts}.`],
+      ],
+      link: site ? { label: 'התורנויות שלי', url: site } : null,
+    };
+  }
+  if (r.id === h.from_user) {
+    return {
+      subject: `התורנות הועברה: ${h.title}`,
+      paragraphs: [
+        hello,
+        [h.by_staff ? `אחראי התורנויות העביר את התורנות ${h.title} ל${h.to_name}.` : `התורנות ${h.title} עברה ממך ל${h.to_name}.`],
+        [`ירדו מהיתרה שלך ${amounts}.`],
+      ],
+      link: site ? { label: 'היתרה שלך באתר', url: site } : null,
+    };
+  }
+  return {
+    subject: `העברת תורנות: ${h.title}`,
+    paragraphs: [
+      hello,
+      [`התורנות ${h.title} עברה מ${h.from_name} ל${h.to_name}${h.by_staff ? ', בהעברה של אחראי' : ''}.`, ...timing, `עבר איתה: ${amounts}.`],
+      ['אפשר לבטל את ההעברה במסך ניהול המכרזים.'],
+    ],
+    link: site ? { label: 'לניהול המכרזים', url: `${site}#/admin/auctions` } : null,
+  };
 }
 
 // ---------------------------------------------------------------- content

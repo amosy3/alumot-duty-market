@@ -4,6 +4,7 @@ import type { Env } from './env';
 import { type Mailer, mailSettings } from './mailer';
 import { deliverOutbox } from './notify';
 import { ensureSchema } from './schema';
+import { expireHandovers } from './handovers';
 import { closeDueAuctions } from './services';
 import { socketMailer } from './smtp-socket';
 
@@ -27,6 +28,8 @@ export default {
         const now = new Date().toISOString();
         const closed = await closeDueAuctions(env.DB, now, cryptoRng);
         if (closed) console.log(`closed ${closed} auction(s)`);
+        const expired = await expireHandovers(env.DB, now);
+        if (expired) console.log(`expired ${expired} handover offer(s)`);
         const sent = await deliverOutbox(env.DB, env, mailerFor(env), now);
         if (sent) console.log(`sent ${sent} email notice(s)`);
       })(),
