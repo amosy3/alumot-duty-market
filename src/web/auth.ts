@@ -52,9 +52,13 @@ export interface EmailActions {
 interface Config {
   firebase: { apiKey: string; authDomain: string; projectId: string };
   devAuth: boolean;
+  mailFrom: string | null;
 }
 
 let client: AuthClient | null = null;
+let senderAddress: string | null = null;
+/** The address email notices come from, when email is set up. */
+export const mailFrom = () => senderAddress;
 export const authClient = () => {
   if (!client) throw new Error('auth not initialised');
   return client;
@@ -64,6 +68,7 @@ export async function initAuth(): Promise<AuthClient> {
   const res = await fetch('/api/config');
   if (!res.ok) throw new Error('השרת לא זמין');
   const config = (await res.json()) as Config;
+  senderAddress = config.mailFrom ?? null;
   client = config.devAuth ? devClient() : firebaseClient(config);
   return client;
 }

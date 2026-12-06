@@ -159,7 +159,10 @@ const V4: string[] = [
    WHERE opening_price_cents IS NULL`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4];
+// v5: one personal message per recipient; each notice remembers who already got it, so a retry never sends twice.
+const V5: string[] = [`ALTER TABLE outbox ADD COLUMN done_to TEXT NOT NULL DEFAULT '[]'`];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5];
 
 let ready: Promise<void> | null = null;
 

@@ -3,7 +3,7 @@ import { devAuthEnabled, identify, type Identity } from './auth';
 import type { UserRow } from './db';
 import { cryptoRng, type Rng } from './engine';
 import { HttpError, type Env } from './env';
-import type { Mailer } from './mailer';
+import { type Mailer, mailSettings } from './mailer';
 import { deliverOutbox, mailStatus, sendTestMail } from './notify';
 import { ensureSchema } from './schema';
 import * as svc from './services';
@@ -56,6 +56,8 @@ const ok = { ok: true };
 route('GET', '/api/config', 'public', async (c) => ({
   firebase: { apiKey: c.env.FIREBASE_API_KEY, authDomain: c.env.FIREBASE_AUTH_DOMAIN, projectId: c.env.FIREBASE_PROJECT_ID },
   devAuth: devAuthEnabled(c.req, c.env),
+  /** The address notices come from, so people can add it to their contacts. */
+  mailFrom: mailSettings(c.env)?.user ?? null,
 }));
 
 // ---- signed in
@@ -182,7 +184,7 @@ route(
 
 route('GET', '/api/admin/mail', 'staff', async (c) => mailStatus(c.db, c.env, c.now));
 route('POST', '/api/admin/mail/test', 'staff', async (c) => {
-  await sendTestMail(c.env, c.mailer, c.user.email, c.now);
+  await sendTestMail(c.env, c.mailer, { email: c.user.email, name: c.user.full_name ?? '' }, c.now);
   return ok;
 });
 

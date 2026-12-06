@@ -13,7 +13,7 @@ export interface Envelope {
   data: string;
 }
 
-export type SendResult = { ok: true; rejected: string[] } | { ok: false; error: string };
+export type SendResult = { ok: true; rejected: string[] } | { ok: false; error: string; permanent?: boolean };
 
 /** An SMTP reply that was not the one expected. Codes 5xx are permanent, 4xx temporary. */
 export class SmtpReplyError extends Error {
@@ -87,14 +87,21 @@ export async function smtpSend(io: Duplex, auth: { user: string; password: strin
     try {
       await cmd(`MAIL FROM:<${mail.from}>`, [250]);
       const rejected: string[] = [];
+      let temporary = false;
+      let lastRefusal = '';
       for (const to of mail.to) {
         await write(`RCPT TO:<${to}>\r\n`);
         const r = await reply();
-        if (r.code !== 250 && r.code !== 251) rejected.push(to);
+        if (r.code !== 250 && r.code !== 251) {
+          rejected.push(to);
+          if (r.code < 500) temporary = true;
+          lastRefusal = `${r.code} ${r.text}`;
+        }
       }
       if (rejected.length === mail.to.length) {
         await cmd('RSET', [250]);
-        results.push({ ok: false, error: 'כל הנמענים נדחו' });
+        // 5xx: the address itself is refused, and trying again will not help.
+        results.push({ ok: false, error: `הכתובת נדחתה: ${lastRefusal}`, permanent: !temporary });
         continue;
       }
       await cmd('DATA', [354]);

@@ -164,7 +164,7 @@ describe('smtp', () => {
   it('skips a message whose recipients are all rejected, and sends the next', async () => {
     const s = fakeServer({ reject: ['ghost@test.com'] });
     const results = await smtpSend(s.io, auth, [mail(['ghost@test.com']), mail(['a@test.com'])], 'h');
-    expect(results[0]).toMatchObject({ ok: false });
+    expect(results[0]).toMatchObject({ ok: false, permanent: true, error: expect.stringContaining('550') });
     expect(results[1]).toEqual({ ok: true, rejected: [] });
     expect(s.commands).toContain('RSET');
   });

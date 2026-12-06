@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AutoBid, Lists, Me } from '../../shared/types';
 import { api } from '../api';
+import { mailFrom } from '../auth';
 import { Badge, Button, Card, ErrorBox, Input, Loading, PageTitle, Section, Switch, useAction } from '../ui';
 
 export function Profile({ me }: { me: Me }) {
@@ -54,9 +55,16 @@ export function Profile({ me }: { me: Me }) {
 
       <Section title="התראות">
         <Card className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-gray-600">
-            מייל לכתובת <span dir="ltr">{me.email}</span> כשנפתח מכרז שאתה בפוטנציאל שלו, וכשהוא נסגר.
-          </p>
+          <div className="space-y-1">
+            <p className="text-sm text-gray-600">
+              מייל לכתובת <span dir="ltr">{me.email}</span> כשנפתח מכרז שאתה בפוטנציאל שלו, וכשהוא נסגר.
+            </p>
+            {notify && mailFrom() && (
+              <p className="text-xs text-gray-500">
+                כדי שההתראות לא יגיעו לספאם, הוסף את <span dir="ltr">{mailFrom()}</span> לאנשי הקשר שלך.
+              </p>
+            )}
+          </div>
           <Switch
             checked={notify}
             label={notify ? 'פעיל' : 'כבוי'}

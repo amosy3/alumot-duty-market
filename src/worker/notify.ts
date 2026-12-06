@@ -46,8 +46,8 @@ const RETRY_MINUTES = [5, 15, 60, 180];
 const EXPIRE_MS = 48 * 3600_000;
 const STALE_CLAIM_MS = 2 * 60_000;
 const BATCH = 10;
-/** Gmail takes up to 100 recipients per message. */
-const RECIPIENTS_PER_MESSAGE = 90;
+/** Messages per run: one connection must finish well within the Worker's time. The rest goes out on the next run. */
+export const MESSAGES_PER_RUN = 40;
 
 interface OutboxRow {
   id: number;
@@ -55,12 +55,28 @@ interface OutboxRow {
   auction_id: string;
   user_ids: string | null;
   attempts: number;
+  /** Addresses already handled (sent, or refused for good), so a retry never sends twice. */
+  done_to: string;
 }
+
+export interface Recipient {
+  id: number;
+  email: string;
+  name: string;
+}
+
+type Plan =
+  | { row: OutboxRow; later: true }
+  | { row: OutboxRow; skip: string }
+  | { row: OutboxRow; done: string[]; batch: Recipient[]; more: boolean; envelopes: Envelope[] };
 
 const plus = (now: string, ms: number) => new Date(Date.parse(now) + ms).toISOString();
 
-/** Sends what is waiting. Returns how many notices went out. */
-export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | null, now: string): Promise<number> {
+/**
+ * Sends what is waiting: one personal message per recipient, with the recipient in To.
+ * (A single message to everyone in hidden copy looks like bulk mail to spam filters.) Returns how many notices were completed.
+ */
+export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | null, now: string, maxMessages = MESSAGES_PER_RUN): Promise<number> {
   await run(
     db,
     `UPDATE outbox SET status = 'failed', done_at = ?1, claim = NULL, last_error = COALESCE(last_error || ' · ', '') || 'פג תוקף: לא נשלח תוך 48 שעות'
@@ -78,50 +94,99 @@ export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | n
   const token = crypto.randomUUID();
   await run(
     db,
-    `UPDATE outbox SET claim = ?1, claimed_at = ?2, attempts = attempts + 1
+    `UPDATE outbox SET claim = ?1, claimed_at = ?2
      WHERE id IN (SELECT id FROM outbox WHERE status = 'pending' AND next_at <= ?2 AND (claim IS NULL OR claimed_at < ?3) ORDER BY id LIMIT ${BATCH})`,
     token,
     now,
     plus(now, -STALE_CLAIM_MS),
   );
-  const rows = await all<OutboxRow>(db, `SELECT id, kind, auction_id, user_ids, attempts FROM outbox WHERE claim = ? ORDER BY id`, token);
+  const rows = await all<OutboxRow>(db, `SELECT id, kind, auction_id, user_ids, attempts, done_to FROM outbox WHERE claim = ? ORDER BY id`, token);
   if (rows.length === 0) return 0;
 
-  const plans: { row: OutboxRow; envelopes: Envelope[]; skip?: string }[] = [];
-  for (const row of rows) plans.push({ row, ...(await planNotice(db, settings, row, now)) });
-  const envelopes = plans.flatMap((p) => p.envelopes);
+  let budget = maxMessages;
+  const plans: Plan[] = [];
+  for (const row of rows) {
+    if (budget === 0) {
+      plans.push({ row, later: true });
+      continue;
+    }
+    const loaded = await loadNotice(db, row);
+    if ('skip' in loaded) {
+      plans.push({ row, skip: loaded.skip });
+      continue;
+    }
+    const done: string[] = JSON.parse(row.done_to || '[]');
+    const remaining = loaded.recipients.filter((r) => !done.includes(r.email));
+    const batch = remaining.slice(0, budget);
+    budget -= batch.length;
+    plans.push({
+      row,
+      done,
+      batch,
+      more: remaining.length > batch.length,
+      envelopes: batch.map((r) => ({
+        from: settings.user,
+        to: [r.email],
+        data: render(settings, noticeContent(row.kind, loaded.facts, settings.siteUrl, r), now, r),
+      })),
+    });
+  }
+  const envelopes = plans.flatMap((p) => ('envelopes' in p ? p.envelopes : []));
   const results = envelopes.length ? await mailer.send(envelopes) : [];
 
   let at = 0;
-  let sent = 0;
-  const done = (id: number, status: string, note: string | null) =>
-    db.prepare(`UPDATE outbox SET status = ?, done_at = ?, claim = NULL, last_error = ? WHERE id = ? AND claim = ?`).bind(status, now, note, id, token);
+  let completed = 0;
+  const finish = (id: number, status: string, note: string | null, done?: string[]) =>
+    db
+      .prepare(`UPDATE outbox SET status = ?, done_at = ?, claim = NULL, last_error = ?, done_to = COALESCE(?, done_to) WHERE id = ? AND claim = ?`)
+      .bind(status, now, note, done ? JSON.stringify(done) : null, id, token);
   const updates: D1PreparedStatement[] = [];
   for (const p of plans) {
-    if (p.skip) {
-      updates.push(done(p.row.id, 'skipped', p.skip));
+    if ('later' in p) {
+      updates.push(db.prepare(`UPDATE outbox SET claim = NULL WHERE id = ? AND claim = ?`).bind(p.row.id, token));
+      continue;
+    }
+    if ('skip' in p) {
+      updates.push(finish(p.row.id, 'skipped', p.skip));
       continue;
     }
     const mine = results.slice(at, at + p.envelopes.length);
     at += p.envelopes.length;
-    const errors = mine.flatMap((r) => (r.ok ? [] : [r.error]));
-    if (errors.length === 0) {
-      const rejected = mine.flatMap((r) => (r.ok ? r.rejected : []));
-      updates.push(done(p.row.id, 'sent', rejected.length ? `כתובות שנדחו: ${rejected.join(', ')}` : null));
-      sent++;
-    } else if (p.row.attempts >= MAX_ATTEMPTS) {
-      updates.push(done(p.row.id, 'failed', errors[0]));
-    } else {
-      const wait = RETRY_MINUTES[Math.min(p.row.attempts, RETRY_MINUTES.length) - 1] * 60_000;
+    const done = [...p.done];
+    const refused: string[] = [];
+    const errors: string[] = [];
+    p.batch.forEach((r, i) => {
+      const result = mine[i];
+      if (result?.ok) done.push(r.email);
+      else if (result?.permanent) {
+        done.push(r.email); // a refused address will not start working on a retry
+        refused.push(r.email);
+      } else errors.push(result ? result.error : 'אין תשובה משרת המייל');
+    });
+    const note = refused.length ? `כתובות שנדחו: ${refused.join(', ')}` : null;
+    if (errors.length === 0 && !p.more) {
+      updates.push(finish(p.row.id, 'sent', note, done));
+      completed++;
+    } else if (errors.length === 0) {
+      // Budget used up: carry on from here next run.
       updates.push(
         db
-          .prepare(`UPDATE outbox SET claim = NULL, next_at = ?, last_error = ? WHERE id = ? AND claim = ?`)
-          .bind(plus(now, wait), errors[0], p.row.id, token),
+          .prepare(`UPDATE outbox SET claim = NULL, done_to = ?, next_at = ?, last_error = COALESCE(?, last_error) WHERE id = ? AND claim = ?`)
+          .bind(JSON.stringify(done), now, note, p.row.id, token),
       );
+    } else {
+      const attempts = p.row.attempts + 1;
+      if (attempts >= MAX_ATTEMPTS) updates.push(finish(p.row.id, 'failed', errors[0], done));
+      else
+        updates.push(
+          db
+            .prepare(`UPDATE outbox SET claim = NULL, attempts = ?, done_to = ?, next_at = ?, last_error = ? WHERE id = ? AND claim = ?`)
+            .bind(attempts, JSON.stringify(done), plus(now, RETRY_MINUTES[attempts - 1] * 60_000), errors[0], p.row.id, token),
+        );
     }
   }
   await db.batch(updates);
-  return sent;
+  return completed;
 }
 
 interface AuctionFacts {
@@ -136,45 +201,39 @@ interface AuctionFacts {
   price_cents: number | null;
   opening_price_cents: number | null;
   note: string | null;
+  winner_id: number | null;
   winner_name: string | null;
   pool_size: number;
 }
 
-async function planNotice(db: D1Database, s: MailSettings, row: OutboxRow, now: string): Promise<{ envelopes: Envelope[]; skip?: string }> {
+async function loadNotice(db: D1Database, row: OutboxRow): Promise<{ facts: AuctionFacts; recipients: Recipient[] } | { skip: string }> {
   const a = await first<AuctionFacts>(
     db,
     `SELECT a.title, a.description, d.name AS type_name, a.duty_start, a.duty_end, a.deadline, a.status, a.method, a.price_cents,
-       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents, a.note, w.full_name AS winner_name,
+       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents, a.note, a.winner_id, w.full_name AS winner_name,
        (SELECT COUNT(*) FROM auction_pool p WHERE p.auction_id = a.id) AS pool_size
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id
      WHERE a.id = ?`,
     row.auction_id,
   );
-  if (!a) return { envelopes: [], skip: 'המכרז לא נמצא' };
-  if ((row.kind === 'open' || row.kind === 'added') && a.status !== 'open') return { envelopes: [], skip: 'המכרז כבר לא פתוח' };
+  if (!a) return { skip: 'המכרז לא נמצא' };
+  if ((row.kind === 'open' || row.kind === 'added') && a.status !== 'open') return { skip: 'המכרז כבר לא פתוח' };
 
-  const recipients = (
-    row.user_ids
-      ? await all<{ email: string }>(
-          db,
-          `SELECT email FROM users WHERE id IN (SELECT value FROM json_each(?)) AND status = 'active' AND notify_email = 1`,
-          row.user_ids,
-        )
-      : await all<{ email: string }>(
-          db,
-          `SELECT u.email FROM auction_pool p JOIN users u ON u.id = p.user_id
-           WHERE p.auction_id = ? AND u.status = 'active' AND u.notify_email = 1`,
-          row.auction_id,
-        )
-  ).map((r) => r.email);
-  if (recipients.length === 0) return { envelopes: [], skip: 'אין למי לשלוח' };
-
-  const content = noticeContent(row.kind, a, s.siteUrl);
-  const envelopes: Envelope[] = [];
-  for (let i = 0; i < recipients.length; i += RECIPIENTS_PER_MESSAGE) {
-    envelopes.push({ from: s.user, to: recipients.slice(i, i + RECIPIENTS_PER_MESSAGE), data: render(s, content, now) });
-  }
-  return { envelopes };
+  const recipients = row.user_ids
+    ? await all<Recipient>(
+        db,
+        `SELECT id, email, COALESCE(full_name, '') AS name FROM users
+         WHERE id IN (SELECT value FROM json_each(?)) AND status = 'active' AND notify_email = 1 ORDER BY id`,
+        row.user_ids,
+      )
+    : await all<Recipient>(
+        db,
+        `SELECT u.id, u.email, COALESCE(u.full_name, '') AS name FROM auction_pool p JOIN users u ON u.id = p.user_id
+         WHERE p.auction_id = ? AND u.status = 'active' AND u.notify_email = 1 ORDER BY u.id`,
+        row.auction_id,
+      );
+  if (recipients.length === 0) return { skip: 'אין למי לשלוח' };
+  return { facts: a, recipients };
 }
 
 // ---------------------------------------------------------------- content
@@ -199,8 +258,14 @@ const num = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 2 });
 const fmtWhen = (iso: string) => when.format(new Date(iso));
 const fmtShibolim = (cents: number) => (cents === 100 ? 'שיבולת אחת' : `${num.format(fromCents(cents))} שיבולים`);
 
-export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string): Content {
+const greeting = (r: { name: string }) => {
+  const first = r.name.trim().split(/\s+/)[0];
+  return first ? `שלום ${first},` : 'שלום,';
+};
+
+export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string, r: Recipient): Content {
   const site = siteUrl ? `${siteUrl}/` : '';
+  const hello = [greeting(r)];
   const timing: string[] = [];
   if (a.duty_start) timing.push(`ביצוע: ${fmtWhen(a.duty_start)}${a.duty_end ? ` עד ${fmtWhen(a.duty_end)}` : ''}`);
 
@@ -210,6 +275,7 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
     return {
       subject: kind === 'open' ? `מכרז חדש: ${a.title}` : `נוספת למכרז: ${a.title}`,
       paragraphs: [
+        hello,
         [kind === 'open' ? 'נפתח מכרז חדש בבורסת התורנויות, ונכללת בפוטנציאל שלו.' : 'נוספת לפוטנציאל של מכרז פתוח בבורסת התורנויות.'],
         details,
         ...(a.description ? [[a.description]] : []),
@@ -222,6 +288,24 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
   if (kind === 'closed') {
     const price = a.price_cents ?? 0;
     const payers = Math.max(a.pool_size - 1, 1);
+    const mine = r.id === a.winner_id;
+    if (mine) {
+      const outcome =
+        a.method === 'forced'
+          ? `התורנות שובצה לך בלי מכרז, כי היית בפשיטת רגל. המחיר הוא מחיר הייחוס: ${fmtShibolim(price)}.`
+          : a.method === 'lottery'
+            ? `לא הוגשו הצעות, והתורנות הוגרלה. עלית בהגרלה, במחיר הייחוס: ${fmtShibolim(price)}.`
+            : `זכית בתורנות, עם ההצעה הנמוכה ביותר: ${fmtShibolim(price)}.`;
+      return {
+        subject: a.method === 'forced' ? `שובצת: ${a.title}` : `זכית: ${a.title}`,
+        paragraphs: [
+          hello,
+          [a.title, outcome, ...timing],
+          [`הסכום נכנס ליתרה שלך: ${payers} האנשים האחרים בפוטנציאל משלמים אותו בחלקים שווים.`],
+        ],
+        link: site ? { label: 'היתרה שלך באתר', url: site } : null,
+      };
+    }
     const outcome =
       a.method === 'forced'
         ? `בפוטנציאל היה מי שפושט רגל, ולכן לא נפתח מכרז: התורנות שובצה ל${a.winner_name} במחיר הייחוס, ${fmtShibolim(price)}.`
@@ -231,6 +315,7 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
     return {
       subject: a.method === 'forced' ? `שיבוץ כפוי: ${a.title}` : `המכרז נסגר: ${a.title}`,
       paragraphs: [
+        hello,
         [a.method === 'forced' ? `התורנות ${a.title} שובצה.` : `המכרז על ${a.title} נסגר.`, outcome, ...timing],
         [`הסכום עובר לזוכה, ושאר ${payers} האנשים בפוטנציאל משלמים אותו בחלקים שווים: כ-${fmtShibolim(Math.round(price / payers))} לאחד.`],
       ],
@@ -242,27 +327,31 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
     const reason = a.note && a.note !== 'בוטל' ? ` (${a.note})` : '';
     return {
       subject: `המכרז בוטל: ${a.title}`,
-      paragraphs: [[`המכרז על ${a.title} בוטל${reason}. לא היו העברות שיבולים.`]],
+      paragraphs: [hello, [`המכרז על ${a.title} בוטל${reason}. לא היו העברות שיבולים.`]],
       link: site ? { label: 'לאתר', url: site } : null,
     };
   }
 
   return {
     subject: `תוצאת המכרז בוטלה: ${a.title}`,
-    paragraphs: [[`תוצאת המכרז על ${a.title} בוטלה, וכל העברות השיבולים שלו הוחזרו.`, ...(a.note ? [`סיבה: ${a.note}`] : [])]],
+    paragraphs: [hello, [`תוצאת המכרז על ${a.title} בוטלה, וכל העברות השיבולים שלו הוחזרו.`, ...(a.note ? [`סיבה: ${a.note}`] : [])]],
     link: site ? { label: 'היתרה שלך באתר', url: site } : null,
   };
 }
 
-const FOOTER = 'ההודעה נשלחה אוטומטית מבורסת התורנויות של אלומות. אפשר לכבות התראות במייל בעמוד הפרופיל באתר.';
+const footer = (s: MailSettings) => [
+  'ההודעה נשלחה אוטומטית מבורסת התורנויות של אלומות. אפשר לכבות התראות במייל בעמוד הפרופיל באתר.',
+  `כדי שההודעות יגיעו לתיבה הראשית, כדאי להוסיף את הכתובת ${s.user} לאנשי הקשר.`,
+];
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function render(s: MailSettings, c: Content, now: string): string {
+function render(s: MailSettings, c: Content, now: string, to: { email: string; name: string }): string {
+  const foot = footer(s);
   const text = [
     ...c.paragraphs.map((p) => p.join('\n')),
     ...(c.link ? [`${c.link.label}: ${c.link.url}`] : []),
-    `—\n${FOOTER}`,
+    `—\n${foot.join('\n')}`,
   ].join('\n\n');
   const html = [
     '<!doctype html><html lang="he" dir="rtl"><body style="margin:0;padding:16px;background:#ffffff">',
@@ -271,19 +360,20 @@ function render(s: MailSettings, c: Content, now: string): string {
     c.link
       ? `<p style="margin:20px 0"><a href="${esc(c.link.url)}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:bold">${esc(c.link.label)}</a></p>`
       : '',
-    `<p style="margin:24px 0 0;color:#6b7280;font-size:12px">${esc(FOOTER)}</p>`,
+    `<p style="margin:24px 0 0;color:#6b7280;font-size:12px">${foot.map(esc).join('<br>')}</p>`,
     '</div></body></html>',
   ].join('');
+  const host = s.siteUrl ? new URL(s.siteUrl).hostname : s.user.split('@')[1];
   return composeMessage({
     fromName: s.fromName,
     fromEmail: s.user,
-    toName: s.fromName,
-    toEmail: s.user,
+    toName: to.name || to.email,
+    toEmail: to.email,
     subject: c.subject,
     text,
     html,
     date: new Date(now),
-    messageId: `${crypto.randomUUID()}@alumot-duty-market`,
+    messageId: `${crypto.randomUUID()}@${host}`,
   });
 }
 
@@ -313,19 +403,19 @@ export async function mailStatus(db: D1Database, env: Env, now: string): Promise
 }
 
 /** Sends one message to `to` right away and reports the server's answer, to check the setup. */
-export async function sendTestMail(env: Env, mailer: Mailer | null, to: string, now: string): Promise<void> {
+export async function sendTestMail(env: Env, mailer: Mailer | null, to: { email: string; name: string }, now: string): Promise<void> {
   const s = mailSettings(env);
   if (!s || !mailer) throw new HttpError(409, 'שליחת מיילים לא מוגדרת: חסרים SMTP_USER ו-SMTP_PASSWORD ב-Cloudflare');
   const data = render(
     s,
     {
       subject: 'בדיקת מייל מבורסת התורנויות',
-      paragraphs: [['אם המייל הזה הגיע, ההתראות במייל עובדות.', `נשלח מ-${s.user}.`]],
+      paragraphs: [[greeting(to)], ['זו הודעת בדיקה: אם היא הגיעה, ההתראות במייל עובדות.']],
       link: s.siteUrl ? { label: 'לאתר', url: `${s.siteUrl}/` } : null,
     },
     now,
+    to,
   );
-  const [result] = await mailer.send([{ from: s.user, to: [to], data }]);
+  const [result] = await mailer.send([{ from: s.user, to: [to.email], data }]);
   if (!result?.ok) throw new HttpError(502, `השליחה נכשלה: ${result ? result.error : 'אין תשובה משרת המייל'}`);
-  if (result.rejected.length) throw new HttpError(502, `שרת המייל דחה את הכתובת ${to}`);
 }
