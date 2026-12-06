@@ -1,6 +1,6 @@
 // MIME building and the SMTP conversation, against a scripted fake server.
 import { describe, expect, it } from 'vitest';
-import { composeMessage, encodeWords, rfc5322Date } from '../src/worker/mime';
+import { composeMessage, encodeWords, formatAddress, rfc5322Date } from '../src/worker/mime';
 import { dotStuff, smtpLogin, smtpSend, type Envelope } from '../src/worker/smtp';
 import { decodeHeader, parseMail } from './mail-helpers';
 
@@ -41,6 +41,15 @@ describe('mime', () => {
     for (const line of data.split('\r\n')) expect(line.length).toBeLessThanOrEqual(998);
   });
 
+  it('writes header addresses a strict server accepts', () => {
+    expect(formatAddress('', 'a@b.co')).toBe('<a@b.co>');
+    expect(formatAddress('a@b.co', 'a@b.co')).toBe('<a@b.co>'); // the address as its own name was refused by Gmail
+    expect(formatAddress('Dana Cohen', 'a@b.co')).toBe('Dana Cohen <a@b.co>');
+    expect(formatAddress('Cohen, Dana "D"', 'a@b.co')).toBe('"Cohen, Dana \\"D\\"" <a@b.co>');
+    expect(decodeHeader(formatAddress('דנה כהן', 'a@b.co'))).toBe('דנה כהן <a@b.co>');
+    expect(parseMail(sample({ toName: '', toEmail: 'noam@gmail.com' })).headers.to).toBe('<noam@gmail.com>');
+  });
+
   it('formats dates as RFC 5322', () => {
     expect(rfc5322Date(new Date('2027-01-02T03:04:05Z'))).toBe('Sat, 02 Jan 2027 03:04:05 +0000');
   });
@@ -51,6 +60,8 @@ describe('mime', () => {
 interface FakeOptions {
   password?: string;
   reject?: string[];
+  /** The server's answer after a message's data, instead of accepting it. */
+  dataReply?: string;
   /** Close the connection when this command arrives (after counting it). */
   dropOn?: (line: string, count: number) => boolean;
 }
@@ -79,9 +90,12 @@ function fakeServer(opts: FakeOptions = {}) {
     if (inData) {
       if (line === '.') {
         inData = false;
-        messages.push(current!);
+        if (opts.dataReply) say(opts.dataReply);
+        else {
+          messages.push(current!);
+          say('250 2.0.0 OK queued');
+        }
         current = null;
-        say('250 2.0.0 OK queued');
       } else current!.data += `${line.startsWith('..') ? line.slice(1) : line}\r\n`;
       return;
     }
@@ -131,6 +145,18 @@ const auth = { user: 'bot@test.com', password: 'secret' };
 const mail = (to: string[], data = sample()): Envelope => ({ from: 'bot@test.com', to, data });
 
 describe('smtp', () => {
+  it('tells a refused message from a refused address', async () => {
+    const strict = fakeServer({ dataReply: '550-5.7.1 Our system has detected that this message is\r\n550 5.7.1 not RFC 5322 compliant.' });
+    const [message] = await smtpSend(strict.io, auth, [mail(['a@test.com'])], 'h');
+    expect(message).toMatchObject({ ok: false, permanent: true });
+    expect(!message.ok && message.refusedAddress).toBeFalsy();
+    expect(!message.ok && message.error).toContain('RFC 5322');
+
+    const picky = fakeServer({ reject: ['ghost@test.com'] });
+    const [address] = await smtpSend(picky.io, auth, [mail(['ghost@test.com'])], 'h');
+    expect(address).toMatchObject({ ok: false, permanent: true, refusedAddress: true });
+  });
+
   it('can log in and out without sending, to check the account', async () => {
     const good = fakeServer();
     expect(await smtpLogin(good.io, auth, 'h')).toEqual({ ok: true });

@@ -8,7 +8,7 @@ import { deliverOutbox, mailStatus, sendTestMail } from './notify';
 import { ensureSchema } from './schema';
 import * as handovers from './handovers';
 import * as svc from './services';
-import { confirmVerification, sendVerification, verifiedBySite } from './verify';
+import { confirmVerification, pendingVerifications, sendVerification, verifiedBySite, verifyManually } from './verify';
 import { lastHealth, liveDeps, PUBLIC_MAX_AGE_MS, runHealth } from './health';
 
 type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
@@ -249,7 +249,12 @@ route(
 
 route('GET', '/api/admin/mail', 'staff', async (c) => mailStatus(c.db, c.env, c.now));
 route('GET', '/api/admin/health', 'staff', async (c) => lastHealth(c.db));
-route('POST', '/api/admin/health', 'staff', async (c) => runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now));
+route('POST', '/api/admin/health', 'staff', async (c) => runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now, { probe: true }));
+route('GET', '/api/admin/verifications', 'staff', async (c) => pendingVerifications(c.db, c.now));
+route('POST', '/api/admin/verifications/:uid/verify', 'staff', async (c) => {
+  await verifyManually(c.db, c.user.id, c.params[0], c.now);
+  return ok;
+});
 route('POST', '/api/admin/mail/test', 'staff', async (c) => {
   await sendTestMail(c.env, c.mailer, { email: c.user.email, name: c.user.full_name ?? '' }, c.now);
   return ok;

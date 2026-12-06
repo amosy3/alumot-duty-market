@@ -242,7 +242,18 @@ const V7: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS email_checks_token ON email_checks(token_hash) WHERE token_hash IS NOT NULL`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7];
+// v8: what happened to each verification email, so staff (and the site's own check) can see why one did not
+// arrive, and staff can confirm an address by hand.
+const V8: string[] = [
+  `ALTER TABLE email_checks ADD COLUMN created_at TEXT`,
+  `ALTER TABLE email_checks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE email_checks ADD COLUMN last_result TEXT`,
+  `ALTER TABLE email_checks ADD COLUMN last_error TEXT`,
+  `ALTER TABLE email_checks ADD COLUMN verified_by INTEGER REFERENCES users(id)`,
+  `UPDATE email_checks SET created_at = COALESCE(sent_at, verified_at)`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8];
 
 let ready: Promise<void> | null = null;
 

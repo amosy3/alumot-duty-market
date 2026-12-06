@@ -29,6 +29,18 @@ export function encodeWords(text: string): string {
   return words.map((w) => `=?UTF-8?B?${base64(encoder.encode(w))}?=`).join('\r\n ');
 }
 
+/**
+ * One address for a From or To header. With no name, the bare address. A name in plain ASCII is quoted when it holds
+ * characters a header name may not (an address used as the name has "@" and "."), and Hebrew is encoded.
+ */
+export function formatAddress(name: string, email: string): string {
+  const n = name.trim();
+  if (!n || n.toLowerCase() === email.toLowerCase()) return `<${email}>`;
+  if (!/^[\x20-\x7e]*$/.test(n)) return `${encodeWords(n)} <${email}>`;
+  if (/^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~ ]+$/.test(n)) return `${n} <${email}>`;
+  return `"${n.replace(/["\\]/g, '\\$&')}" <${email}>`;
+}
+
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -57,8 +69,8 @@ export function composeMessage(m: MailContent): string {
   const boundary = `=_alumot_${m.messageId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
   const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n');
   return [
-    `From: ${encodeWords(m.fromName)} <${m.fromEmail}>`,
-    `To: ${encodeWords(m.toName)} <${m.toEmail}>`,
+    `From: ${formatAddress(m.fromName, m.fromEmail)}`,
+    `To: ${formatAddress(m.toName, m.toEmail)}`,
     `Subject: ${encodeWords(m.subject)}`,
     `Date: ${rfc5322Date(m.date)}`,
     `Message-ID: <${m.messageId}>`,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { authClient, authErrorMessage, mailFrom, type AuthUser } from '../auth';
 import { Button, Card, ErrorBox, Field, Input } from '../ui';
+import { useLatestVersion } from '../version';
 
 export function Frame({ children }: { children: React.ReactNode }) {
   return (
@@ -24,6 +25,7 @@ export function Login({ authUser, check }: { authUser: AuthUser | null; check: (
 }
 
 function LoginForm() {
+  useLatestVersion();
   const client = authClient();
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const [email, setEmail] = useState('');
@@ -120,6 +122,7 @@ const COOLDOWN_S = 60;
 const isGmail = (email: string) => /@(gmail|googlemail)\.com$/i.test(email);
 
 function VerifyEmail({ email, check }: { email: string; check: () => Promise<boolean> }) {
+  useLatestVersion();
   const client = authClient();
   /** Who sent the last link: the site, from its own address, or Firebase. */
   const [via, setVia] = useState<'site' | 'firebase' | null>(null);
@@ -216,7 +219,11 @@ function VerifyEmail({ email, check }: { email: string; check: () => Promise<boo
       <div className="space-y-4">
         <h2 className="text-lg font-semibold">צריך לאמת את כתובת המייל</h2>
         <p className="text-sm text-gray-600">
-          שלחנו קישור אימות ל-<span dir="ltr" className="font-medium">{email}</span>. אחרי שתפתח אותו, לחץ "אימתתי".
+          {via ? 'שלחנו קישור אימות ל-' : error ? 'עוד לא נשלח קישור אימות ל-' : 'שולחים קישור אימות ל-'}
+          <span dir="ltr" className="font-medium">
+            {email}
+          </span>
+          .{via && ' אחרי שתפתח אותו, לחץ "אימתתי".'}
         </p>
         {via === 'site' && (
           <p className="text-xs text-gray-500">

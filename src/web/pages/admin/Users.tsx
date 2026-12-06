@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AdminUser, Lists, Me, Role } from '../../../shared/types';
+import type { AdminUser, Lists, Me, PendingVerification, Role } from '../../../shared/types';
 import { api, download } from '../../api';
-import { fmtNum, ROLE_LABEL, STATUS_LABEL } from '../../format';
+import { fmtDateTime, fmtNum, ROLE_LABEL, STATUS_LABEL } from '../../format';
 import { Badge, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Section, Select, TextArea, useAction } from '../../ui';
 
 export function AdminUsers({ me }: { me: Me }) {
@@ -78,6 +78,8 @@ export function AdminUsers({ me }: { me: Me }) {
           </div>
         )}
       </Section>
+
+      <AwaitingEmail />
 
       <Section title="כל המשתמשים" action={<Input placeholder="חיפוש" className="max-w-48" value={filter} onChange={(e) => setFilter(e.target.value)} />}>
         <Card className="overflow-x-auto p-0 sm:p-0">
@@ -316,5 +318,67 @@ function AdjustBalance({ u, onClose, onSaved }: { u: AdminUser; onClose: () => v
         </Button>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * People who signed up with email and have not verified it yet. Shown only when there are some: who they are, what
+ * happened to their verification email, and a way to confirm the address by hand for someone you know.
+ */
+function AwaitingEmail() {
+  const [rows, setRows] = useState<PendingVerification[]>([]);
+  const { busy, run } = useAction();
+  const load = useCallback(() => api<PendingVerification[]>('GET', '/api/admin/verifications').then(setRows).catch(() => {}), []);
+  useEffect(() => void load(), [load]);
+  if (rows.length === 0) return null;
+
+  const status = (r: PendingVerification) =>
+    r.lastResult === 'sent'
+      ? `מייל אימות נשלח ${fmtDateTime(r.lastSentAt)}`
+      : r.lastResult === 'refused'
+        ? `שרת המייל דחה את הכתובת: ${r.lastError ?? ''}`
+        : r.lastResult === 'failed'
+          ? `שליחת המייל נכשלה: ${r.lastError ?? ''}`
+          : 'עוד לא נשלח מייל';
+
+  return (
+    <Section title={`ממתינים לאימות מייל (${rows.length})`}>
+      <p className="-mt-2 text-sm text-gray-500">
+        נרשמו עם אימייל וסיסמה ועוד לא פתחו את קישור האימות. אם המייל לא מגיע למישהו שאתה מכיר, אפשר לאשר את הכתובת שלו ידנית, והוא ימשיך להרשמה.
+      </p>
+      <Card className="divide-y divide-gray-100 p-0 sm:p-0">
+        {rows.map((r) => (
+          <div key={r.authUid} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+            <div className="min-w-0 space-y-0.5">
+              <p dir="ltr" className="text-start font-medium">
+                {r.email}
+              </p>
+              <p className={r.lastResult === 'failed' || r.lastResult === 'refused' ? 'text-red-700' : 'text-gray-500'}>
+                {status(r)}
+                {r.attempts > 1 && ` · ${r.attempts} ניסיונות`}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              kind="secondary"
+              busy={busy === r.authUid}
+              onClick={() =>
+                confirm(`לאשר את ${r.email} בלי מייל? כדאי רק אם אתה יודע שזו הכתובת של מי שנרשם.`) &&
+                void run(
+                  r.authUid,
+                  async () => {
+                    await api('POST', `/api/admin/verifications/${encodeURIComponent(r.authUid)}/verify`);
+                    await load();
+                  },
+                  'הכתובת אושרה. אחרי רענון הוא ימשיך להרשמה.',
+                )
+              }
+            >
+              אישור ידני
+            </Button>
+          </div>
+        ))}
+      </Card>
+    </Section>
   );
 }

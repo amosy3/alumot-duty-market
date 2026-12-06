@@ -51,14 +51,26 @@ export interface Me {
   notifyEmail: boolean;
 }
 
+/** Someone who signed up with email and has not verified the address yet (staff view). */
+export interface PendingVerification {
+  authUid: string;
+  email: string;
+  firstAt: string | null;
+  lastSentAt: string | null;
+  attempts: number;
+  lastResult: 'sent' | 'failed' | 'refused' | null;
+  lastError: string | null;
+}
+
 /** The site's own check of the settings a new member depends on. */
-export type HealthCheckId = 'firebase_domain' | 'google_signin' | 'email_signup' | 'smtp' | 'cron';
+export type HealthCheckId = 'firebase_domain' | 'google_signin' | 'email_signup' | 'smtp' | 'verify_mail' | 'cron';
 
 export const HEALTH_LABEL: Record<HealthCheckId, string> = {
   firebase_domain: 'כתובת האתר מאושרת ב-Firebase',
   google_signin: 'כניסה עם Google',
   email_signup: 'הרשמה עם אימייל וסיסמה',
   smtp: 'שליחת מיילים',
+  verify_mail: 'מייל האימות',
   cron: 'המשימה המתוזמנת (סגירת מכרזים)',
 };
 
@@ -67,6 +79,8 @@ export interface HealthCheck {
   /** skip: could not tell this time (a passing limit), not a failure. */
   status: 'ok' | 'fail' | 'skip';
   detail: string;
+  /** When this check actually ran, if earlier than the report (the email sample runs at most hourly). */
+  at?: string;
 }
 
 export interface HealthReport {

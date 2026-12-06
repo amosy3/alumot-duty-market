@@ -8,7 +8,7 @@ import type { Env } from '../src/worker/env';
 import type { Mailer } from '../src/worker/mailer';
 import type { Envelope, SendResult } from '../src/worker/smtp';
 import { sendVerification, verifiedBySite } from '../src/worker/verify';
-import type { Me } from '../src/shared/types';
+import type { Me, PendingVerification } from '../src/shared/types';
 import { parseMail } from './mail-helpers';
 
 let env: Env;
@@ -81,6 +81,7 @@ describe('email verification by the site', () => {
     expect(m.text).toContain('נרשמת לבורסת התורנויות של אלומות עם הכתובת הזו.');
     expect(m.text).toMatch(/אימות כתובת המייל: https:\/\/duty\.example\/auth\/action\?mode=siteVerify&token=[A-Za-z0-9_-]{43}/);
     expect(m.text).not.toContain('פרופיל'); // no notice footer: this person is not a member yet
+    expect(m.headers.to).toBe(`<${NOAM}>`); // the bare address: as its own name it made Gmail refuse the message
     first = tokenOf(sent[0]);
 
     // Opening the screen again sends nothing; asking again within a minute waits.
@@ -123,9 +124,9 @@ describe('email verification by the site', () => {
     expect(r.data.error).toContain('שלחנו היום כבר כמה מיילים');
   });
 
-  it('an address the mail server refuses is named as the problem; a passing failure falls back to Firebase', async () => {
+  it('an address the mail server refuses is named as the problem; any other failure is reported, not hidden', async () => {
     const who = 'typo@test.com';
-    answer = { ok: false, error: '550 no such user', permanent: true };
+    answer = { ok: false, error: '550 no such user', permanent: true, refusedAddress: true };
     const refused = await send(who);
     expect(refused.status).toBe(400);
     expect(refused.data.error).toContain('שרת המייל דחה את הכתובת');
@@ -134,12 +135,49 @@ describe('email verification by the site', () => {
     expect((await send(who)).data.status).toBe('sent'); // the failed try did not hold the cooldown
     const link = tokenOf(sent[0]);
     clock += 61_000;
-    answer = { ok: false, error: 'connection reset' };
-    expect((await send(who)).data.status).toBe('fallback');
+    answer = { ok: false, error: '550 5.7.1 This message is not RFC 5322 compliant', permanent: true };
+    const failed = await send(who);
+    expect(failed.status).toBe(502);
+    expect(failed.data.error).toContain('אחראי התורנויות יכול לאשר את הכתובת ידנית');
     expect((await confirm(link)).status).toBe(200); // the earlier link still works
   });
 
-  it('Firebase sends when the site has no email set up, and an expired link stops working', async () => {
+  it('staff see who is stuck and why, and can confirm an address by hand', async () => {
+    const who = 'stuck@test.com';
+    answer = { ok: false, error: '421 4.7.0 Try again later' };
+    expect((await send(who)).status).toBe(502);
+    answer = null;
+
+    const admin = (method: string, path: string, body?: unknown) =>
+      handleApi(
+        new Request(`http://localhost${path}`, {
+          method,
+          headers: { 'x-dev-email': 'admin@test.com', 'content-type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+        env,
+        { now: iso(clock), rng, mailer },
+      );
+    const lists = (await (await admin('GET', '/api/lists')).json()) as { branches: { value: string }[]; ranks: { value: string }[]; statuses: { value: string }[] };
+    await admin('POST', '/api/register', {
+      fullName: 'מנהלת',
+      branch: lists.branches[0].value,
+      rank: lists.ranks[0].value,
+      serviceStatus: lists.statuses[0].value,
+      exemptionNote: '',
+    });
+    const list = (await (await admin('GET', '/api/admin/verifications')).json()) as PendingVerification[];
+    const row = list.find((r) => r.email === who)!;
+    expect(row).toMatchObject({ attempts: 1, lastResult: 'failed', lastError: '421 4.7.0 Try again later', lastSentAt: null });
+    expect(list.some((r) => r.email === NOAM)).toBe(false); // already verified
+
+    expect((await call(who, 'POST', `/api/admin/verifications/${encodeURIComponent(row.authUid)}/verify`)).status).toBe(403);
+    expect((await admin('POST', `/api/admin/verifications/${encodeURIComponent(row.authUid)}/verify`)).status).toBe(200);
+    expect((await call<{ emailVerified: boolean }>(who, 'GET', '/api/me')).data.emailVerified).toBe(true);
+    expect((await admin('POST', `/api/admin/verifications/${encodeURIComponent(row.authUid)}/verify`)).status).toBe(409);
+  });
+
+  it('Firebase sends only when the site has no email set up; an expired link stops working', async () => {
     const noMail = { ...env, SMTP_USER: '', SMTP_PASSWORD: '' } as Env;
     expect((await call('plain@test.com', 'POST', '/api/verify-email/send', { auto: true }, noMail)).data.status).toBe('fallback');
 

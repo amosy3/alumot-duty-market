@@ -13,7 +13,11 @@ export interface Envelope {
   data: string;
 }
 
-export type SendResult = { ok: true; rejected: string[] } | { ok: false; error: string; permanent?: boolean };
+/**
+ * permanent: trying again will not help (a 5xx). refusedAddress: the server refused the recipient itself,
+ * as opposed to the message.
+ */
+export type SendResult = { ok: true; rejected: string[] } | { ok: false; error: string; permanent?: boolean; refusedAddress?: boolean };
 
 /** An SMTP reply that was not the one expected. Codes 5xx are permanent, 4xx temporary. */
 export class SmtpReplyError extends Error {
@@ -120,7 +124,7 @@ export async function smtpSend(
       if (rejected.length === mail.to.length) {
         await cmd('RSET', [250]);
         // 5xx: the address itself is refused, and trying again will not help.
-        results.push({ ok: false, error: `הכתובת נדחתה: ${lastRefusal}`, permanent: !temporary });
+        results.push({ ok: false, error: `הכתובת נדחתה: ${lastRefusal}`, permanent: !temporary, refusedAddress: true });
         continue;
       }
       await cmd('DATA', [354]);
@@ -134,7 +138,8 @@ export async function smtpSend(
         failRest(message);
         return results;
       }
-      results.push({ ok: false, error: message });
+      // A 5xx to the message itself (after DATA, say "not RFC 5322 compliant") will not pass on a retry either.
+      results.push({ ok: false, error: message, permanent: err.code >= 500 });
       await cmd('RSET', [250]).catch(() => {});
     }
   }

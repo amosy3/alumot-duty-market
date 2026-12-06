@@ -9,12 +9,15 @@ import { all, first, run } from './db';
 import type { Env } from './env';
 import { type Mailer, mailSettings } from './mailer';
 import { render } from './notify';
+import { verificationMessage } from './verify';
 
 const API = 'https://identitytoolkit.googleapis.com/v1';
 /** The 5-minute task counts as stuck after this long. */
 const CRON_STALE_MS = 15 * 60_000;
 /** /api/health runs the checks again only when the last run is older than this. */
 export const PUBLIC_MAX_AGE_MS = 10 * 60_000;
+/** The sample verification email goes out at most this often (it lands in the site's own mailbox). */
+export const PROBE_MAX_AGE_MS = 60 * 60_000;
 /** The daily run, in wrangler.jsonc next to the 5-minute task: 06:17 in Israel in winter. */
 export const DAILY_CRON = '17 4 * * *';
 
@@ -125,6 +128,37 @@ async function smtp(env: Env, deps: HealthDeps): Promise<HealthCheck> {
   return r.ok ? ok('smtp', `ההתחברות ל-${s.user} הצליחה`) : fail('smtp', `ההתחברות לשרת המייל נכשלה: ${r.error}`);
 }
 
+/** No addresses in what the check shows: it is public. */
+const scrub = (s: string) => s.replace(/<?[^\s<>"'(),;:]+@[^\s<>"'(),;:]+>?/g, '<כתובת>').slice(0, 300);
+
+/** Where the sample goes: the site's own mailbox (a +check alias on Gmail, so it can be filtered). */
+const probeAddress = (user: string) => (/@(gmail|googlemail)\.com$/i.test(user) ? user.replace('@', '+check@') : user);
+
+/**
+ * Sends the real verification email, to the site's own mailbox, and sees whether the mail server takes it.
+ * Logging in is not enough: Gmail refused the message itself once (a malformed To header).
+ */
+async function verifyMail(db: D1Database, env: Env, deps: HealthDeps, now: string): Promise<HealthCheck> {
+  const s = mailSettings(env);
+  if (!s || !deps.mailer) return fail('verify_mail', 'שליחת מיילים לא מוגדרת, אז מייל האימות נשלח רק מ-Firebase');
+  const to = probeAddress(s.user);
+  const data = verificationMessage(s, to, `${s.siteUrl}/auth/action?mode=siteVerify&token=sample-from-the-site-check`, now);
+  const [r] = await deps.mailer.send([{ from: s.user, to: [to], data }]);
+
+  // How it went for real people in the last day, as a hint when something fails.
+  const since = new Date(Date.parse(now) - 24 * 3600_000).toISOString();
+  const recent = await first<{ failed: number; last_error: string | null }>(
+    db,
+    `SELECT COUNT(*) AS failed, (SELECT last_error FROM email_checks WHERE last_result IN ('failed', 'refused') AND created_at >= ?1
+       ORDER BY created_at DESC LIMIT 1) AS last_error
+     FROM email_checks WHERE last_result IN ('failed', 'refused') AND created_at >= ?1`,
+    since,
+  );
+  const people = recent && recent.failed > 0 ? ` · ב-24 השעות האחרונות לא נשלח מייל אימות ל-${recent.failed} נרשמים (${scrub(recent.last_error ?? '')})` : '';
+  if (r?.ok) return { ...ok('verify_mail', `שרת המייל קיבל מייל אימות לדוגמה, שנשלח לתיבה של האתר${people}`), at: now };
+  return { ...fail('verify_mail', `שרת המייל לא קיבל את מייל האימות: ${scrub(r && !r.ok ? r.error : 'אין תשובה')}${people}`), at: now };
+}
+
 async function cron(db: D1Database, now: string): Promise<HealthCheck> {
   const row = await first<{ value: string }>(db, `SELECT value FROM meta WHERE key = 'last_cron'`);
   if (!row) return skip('cron', 'עוד אין נתונים: המשימה רושמת כל ריצה מעכשיו');
@@ -147,11 +181,30 @@ export async function lastHealth(db: D1Database): Promise<HealthReport | null> {
 export const markCron = (db: D1Database, now: string) =>
   run(db, `INSERT INTO meta (key, value) VALUES ('last_cron', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, now);
 
-/** `daily`: the scheduled run, which reminds the admins of every check still failing, not only of changes. */
-export async function runHealth(db: D1Database, env: Env, deps: HealthDeps, now: string, opts: { daily?: boolean } = {}): Promise<HealthReport> {
-  const checks = await Promise.all([firebaseDomain(env, deps), googleSignIn(env, deps), emailSignUp(env, deps), smtp(env, deps), cron(db, now)]);
-  const report: HealthReport = { checkedAt: now, ok: checks.every((c) => c.status !== 'fail'), checks };
+/**
+ * `daily`: the scheduled run, which reminds the admins of every check still failing, not only of changes.
+ * `probe`: send the sample verification email (otherwise the last result is kept, if it is not too old).
+ */
+export async function runHealth(
+  db: D1Database,
+  env: Env,
+  deps: HealthDeps,
+  now: string,
+  opts: { daily?: boolean; probe?: boolean } = {},
+): Promise<HealthReport> {
   const previous = await lastHealth(db);
+  const lastProbe = previous?.checks.find((c) => c.id === 'verify_mail');
+  const fresh = lastProbe?.at !== undefined && Date.parse(now) - Date.parse(lastProbe.at) < PROBE_MAX_AGE_MS;
+  const probe = opts.probe === true || opts.daily === true || !fresh;
+  const checks = await Promise.all([
+    firebaseDomain(env, deps),
+    googleSignIn(env, deps),
+    emailSignUp(env, deps),
+    smtp(env, deps),
+    probe ? verifyMail(db, env, deps, now) : Promise.resolve(lastProbe!),
+    cron(db, now),
+  ]);
+  const report: HealthReport = { checkedAt: now, ok: checks.every((c) => c.status !== 'fail'), checks };
   await run(db, `INSERT INTO meta (key, value) VALUES ('health', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JSON.stringify(report));
   await alertAdmins(db, env, deps.mailer, previous, report, now, opts.daily === true);
   return report;

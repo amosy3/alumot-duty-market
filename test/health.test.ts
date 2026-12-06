@@ -28,6 +28,7 @@ let smtpLogin: { ok: true } | { ok: false; error: string } = { ok: true };
 let verifyWorks = true;
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+let sampleAnswer: { ok: true; rejected: string[] } | { ok: false; error: string; permanent?: boolean } | null = null;
 const deps: HealthDeps = {
   fetch: async (input, init) => {
     const url = new URL(String(input));
@@ -48,7 +49,7 @@ const deps: HealthDeps = {
   mailer: {
     async send(mails) {
       sent.push(...mails);
-      return mails.map(() => ({ ok: true as const, rejected: [] }));
+      return mails.map((m) => (sampleAnswer && parseMail(m.data).subject.startsWith('אימות כתובת המייל') ? sampleAnswer : { ok: true as const, rejected: [] }));
     },
     login: async () => smtpLogin,
   },
@@ -85,6 +86,9 @@ async function call<T>(who: string | null, method: string, path: string, body?: 
 }
 
 const check = (r: HealthReport, id: string) => r.checks.find((c) => c.id === id)!;
+/** Emails to the admins; the sample verification email also goes through the mailer. */
+const alerts = () => sent.filter((m) => !parseMail(m.data).subject.startsWith('אימות כתובת המייל'));
+const samples = () => sent.filter((m) => parseMail(m.data).subject.startsWith('אימות כתובת המייל'));
 const health = () => runHealth(env.DB, env, deps, iso(clock));
 
 describe('the site checks its own settings', () => {
@@ -114,12 +118,37 @@ describe('the site checks its own settings', () => {
       ['google_signin', 'ok'],
       ['email_signup', 'ok'],
       ['smtp', 'ok'],
+      ['verify_mail', 'ok'],
       ['cron', 'ok'],
     ]);
     expect(check(r, 'cron').detail).toBe('רצה לפני 3 דקות');
     expect(firebase.deleted).toHaveLength(1);
     expect(firebase.deleted[0]).toMatch(/^token:selftest-[0-9a-f]{8}@example\.com$/);
-    expect(sent).toHaveLength(0);
+    expect(alerts()).toHaveLength(0);
+    // The sample verification email went to the site's own mailbox, at most once an hour.
+    expect(samples().map((m) => m.to[0])).toEqual(['bot@test.com']);
+  });
+
+  it('the sample verification email runs at most hourly, unless asked for', async () => {
+    sent.length = 0;
+    clock += 60_000;
+    expect(check(await health(), 'verify_mail').at).toBe(iso(clock - 60_000));
+    expect(samples()).toHaveLength(0);
+    await runHealth(env.DB, env, deps, iso(clock), { probe: true });
+    expect(samples()).toHaveLength(1);
+  });
+
+  it('a verification email the mail server refuses fails its check, without addresses, and the admins hear', async () => {
+    sampleAnswer = { ok: false, error: '550 5.7.1 <bot@test.com> This message is not RFC 5322 compliant', permanent: true };
+    clock += 60_000;
+    const r = await runHealth(env.DB, env, deps, iso(clock), { probe: true });
+    sampleAnswer = null;
+    expect(check(r, 'verify_mail')).toMatchObject({ status: 'fail' });
+    expect(check(r, 'verify_mail').detail).toBe('שרת המייל לא קיבל את מייל האימות: 550 5.7.1 <כתובת> This message is not RFC 5322 compliant');
+    expect(alerts().map((m) => parseMail(m.data).subject)).toEqual(['בורסת התורנויות: נמצאה בעיה בהגדרות']);
+
+    clock += 60_000;
+    expect(check(await runHealth(env.DB, env, deps, iso(clock), { probe: true }), 'verify_mail').status).toBe('ok');
   });
 
   it('a broken setting fails its check and the admins get one email about it', async () => {
@@ -132,8 +161,8 @@ describe('the site checks its own settings', () => {
     expect(check(r, 'firebase_domain').detail).toContain('duty.example חסרה ב-Authentication → Settings → Authorized domains');
     expect(check(r, 'google_signin').detail).toBe('Google כבוי ב-Authentication → Sign-in method');
 
-    expect(sent.map((m) => m.to[0])).toEqual(['admin@test.com']);
-    const m = parseMail(sent[0].data);
+    expect(alerts().map((m) => m.to[0])).toEqual(['admin@test.com']);
+    const m = parseMail(alerts()[0].data);
     expect(m.subject).toBe('בורסת התורנויות: נמצאה בעיה בהגדרות');
     expect(m.text).toContain('שלום אוהד,');
     expect(m.text).toContain('✗ כתובת האתר מאושרת ב-Firebase:');
@@ -144,9 +173,9 @@ describe('the site checks its own settings', () => {
     sent.length = 0;
     clock += 60_000;
     expect((await health()).ok).toBe(false);
-    expect(sent).toHaveLength(0);
+    expect(alerts()).toHaveLength(0);
     await runHealth(env.DB, env, deps, iso(clock), { daily: true });
-    expect(sent.map((m) => parseMail(m.data).subject)).toEqual(['בורסת התורנויות: נמצאה בעיה בהגדרות']);
+    expect(alerts().map((m) => parseMail(m.data).subject)).toEqual(['בורסת התורנויות: נמצאה בעיה בהגדרות']);
     sent.length = 0;
   });
 
@@ -155,7 +184,7 @@ describe('the site checks its own settings', () => {
     firebase.google = 'on';
     clock += 60_000;
     expect((await health()).ok).toBe(true);
-    const m = parseMail(sent[0].data);
+    const m = parseMail(alerts()[0].data);
     expect(m.subject).toBe('בורסת התורנויות: הבעיה נפתרה');
     expect(m.text).toContain('✓ כניסה עם Google: חזר לעבוד');
   });
@@ -173,7 +202,7 @@ describe('the site checks its own settings', () => {
     expect(check(r, 'google_signin')).toMatchObject({ status: 'skip', detail: 'תשובה לא צפויה מ-Firebase: INVALID_CONTINUE_URI' });
     expect(check(r, 'firebase_domain')).toMatchObject({ status: 'skip', detail: 'לא הצלחתי להגיע ל-Firebase: network is down' });
     expect(r.ok).toBe(true);
-    expect(sent).toHaveLength(0);
+    expect(alerts()).toHaveLength(0);
   });
 
   it('a passing Firebase limit is not a failure; a token the server rejects is, and the test account is still deleted', async () => {

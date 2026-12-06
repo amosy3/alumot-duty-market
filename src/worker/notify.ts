@@ -531,7 +531,7 @@ export function render(s: MailSettings, c: Content, now: string, to: { email: st
   return composeMessage({
     fromName: s.fromName,
     fromEmail: s.user,
-    toName: to.name || to.email,
+    toName: to.name, // none: the bare address (an address as the name broke the header, and Gmail refused it)
     toEmail: to.email,
     subject: c.subject,
     text,
