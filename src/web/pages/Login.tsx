@@ -202,8 +202,10 @@ function VerifyEmail({ email, check }: { email: string; check: () => Promise<boo
     setError(null);
     try {
       await client.google!();
+      // Google took over this same account (same uid), so nothing else announces the change: ask now.
+      if (!(await check())) setError('הכניסה עם Google הצליחה, אבל הכתובת עדיין לא מאושרת. נסה ללחוץ "אימתתי".');
     } catch (e) {
-      setError(authErrorMessage(e));
+      setError(e instanceof ApiError ? e.message : authErrorMessage(e));
     } finally {
       setBusy(null);
     }

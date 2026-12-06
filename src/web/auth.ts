@@ -6,7 +6,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
-  onAuthStateChanged,
+  onIdTokenChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -97,7 +97,18 @@ function firebaseClient(config: Config): AuthClient {
   let signedUpUid: string | null = null;
   return {
     kind: 'firebase',
-    onChange: (cb) => onAuthStateChanged(auth, () => cb(toUser())),
+    // onIdTokenChanged, not onAuthStateChanged: signing in with Google over an unverified account with the same
+    // address keeps the same uid, and Firebase tells onAuthStateChanged only when the uid changes.
+    onChange: (cb) => {
+      let last: string | null = null;
+      return onIdTokenChanged(auth, () => {
+        const u = toUser();
+        const key = u ? `${auth.currentUser?.uid}|${u.email}|${u.emailVerified}` : '';
+        if (key === last) return; // the hourly token refresh changes nothing here
+        last = key;
+        cb(u);
+      });
+    },
     headers: async (): Promise<Record<string, string>> => {
       const token = await auth.currentUser?.getIdToken();
       return token ? { authorization: `Bearer ${token}` } : {};
@@ -188,9 +199,11 @@ const FIREBASE_ERRORS: Record<string, string> = {
   'auth/invalid-email': 'כתובת אימייל לא תקינה',
   'auth/popup-blocked': 'הדפדפן חסם את חלון הכניסה. אפשר לאשר חלונות קופצים או להיכנס עם אימייל וסיסמה.',
   'auth/popup-closed-by-user': 'חלון הכניסה נסגר לפני שהכניסה הסתיימה',
+  'auth/cancelled-popup-request': 'חלון הכניסה נסגר לפני שהכניסה הסתיימה',
+  'auth/operation-not-allowed': 'שיטת הכניסה הזו לא מופעלת ב-Firebase (Authentication → Sign-in method).',
   'auth/too-many-requests': 'יותר מדי ניסיונות. נסה שוב בעוד כמה דקות.',
   'auth/network-request-failed': 'אין חיבור לרשת',
-  'auth/unauthorized-domain': 'הכתובת של האתר לא מאושרת ב-Firebase (Authorized domains).',
+  'auth/unauthorized-domain': 'הכניסה עם Google לא זמינה כרגע: כתובת האתר לא מאושרת ב-Firebase (Authorized domains). בינתיים אפשר להיכנס עם אימייל וסיסמה.',
   'auth/expired-action-code': 'פג התוקף של הקישור.',
   'auth/invalid-action-code': 'הקישור לא תקין, או שכבר השתמשו בו.',
   'auth/user-disabled': 'החשבון הזה הושבת.',
