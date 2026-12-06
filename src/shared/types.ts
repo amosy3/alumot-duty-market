@@ -51,6 +51,30 @@ export interface Me {
   notifyEmail: boolean;
 }
 
+/** The site's own check of the settings a new member depends on. */
+export type HealthCheckId = 'firebase_domain' | 'google_signin' | 'email_signup' | 'smtp' | 'cron';
+
+export const HEALTH_LABEL: Record<HealthCheckId, string> = {
+  firebase_domain: 'כתובת האתר מאושרת ב-Firebase',
+  google_signin: 'כניסה עם Google',
+  email_signup: 'הרשמה עם אימייל וסיסמה',
+  smtp: 'שליחת מיילים',
+  cron: 'המשימה המתוזמנת (סגירת מכרזים)',
+};
+
+export interface HealthCheck {
+  id: HealthCheckId;
+  /** skip: could not tell this time (a passing limit), not a failure. */
+  status: 'ok' | 'fail' | 'skip';
+  detail: string;
+}
+
+export interface HealthReport {
+  checkedAt: string;
+  ok: boolean;
+  checks: HealthCheck[];
+}
+
 export interface MailStatus {
   configured: boolean;
   from: string | null;

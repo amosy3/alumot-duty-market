@@ -9,6 +9,7 @@ import { ensureSchema } from './schema';
 import * as handovers from './handovers';
 import * as svc from './services';
 import { confirmVerification, sendVerification, verifiedBySite } from './verify';
+import { lastHealth, liveDeps, PUBLIC_MAX_AGE_MS, runHealth } from './health';
 
 type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
 
@@ -61,6 +62,13 @@ route('GET', '/api/config', 'public', async (c) => ({
   /** The address notices come from, so people can add it to their contacts. */
   mailFrom: mailSettings(c.env)?.user ?? null,
 }));
+
+// The site's check of its own settings: public, so it can be read from anywhere, and run again at most every 10 minutes.
+route('GET', '/api/health', 'public', async (c) => {
+  const last = await lastHealth(c.db);
+  if (last && Date.parse(c.now) - Date.parse(last.checkedAt) < PUBLIC_MAX_AGE_MS) return last;
+  return runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now);
+});
 
 // ---- signed in
 route('GET', '/api/me', 'unverified', async (c) =>
@@ -240,6 +248,8 @@ route(
 );
 
 route('GET', '/api/admin/mail', 'staff', async (c) => mailStatus(c.db, c.env, c.now));
+route('GET', '/api/admin/health', 'staff', async (c) => lastHealth(c.db));
+route('POST', '/api/admin/health', 'staff', async (c) => runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now));
 route('POST', '/api/admin/mail/test', 'staff', async (c) => {
   await sendTestMail(c.env, c.mailer, { email: c.user.email, name: c.user.full_name ?? '' }, c.now);
   return ok;

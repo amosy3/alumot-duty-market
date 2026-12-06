@@ -5,6 +5,7 @@ import { type Mailer, mailSettings } from './mailer';
 import { deliverOutbox } from './notify';
 import { ensureSchema } from './schema';
 import { expireHandovers } from './handovers';
+import { DAILY_CRON, liveDeps, markCron, runHealth } from './health';
 import { closeDueAuctions } from './services';
 import { socketMailer } from './smtp-socket';
 
@@ -21,11 +22,17 @@ export default {
     return new Response('Not found', { status: 404 });
   },
 
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
         await ensureSchema(env.DB);
         const now = new Date().toISOString();
+        if (event.cron === DAILY_CRON) {
+          const report = await runHealth(env.DB, env, liveDeps(env, mailerFor(env)), now, { daily: true });
+          console.log(`health: ${report.ok ? 'ok' : report.checks.filter((c) => c.status === 'fail').map((c) => c.id).join(', ')}`);
+          return;
+        }
+        await markCron(env.DB, now);
         const closed = await closeDueAuctions(env.DB, now, cryptoRng);
         if (closed) console.log(`closed ${closed} auction(s)`);
         const expired = await expireHandovers(env.DB, now);

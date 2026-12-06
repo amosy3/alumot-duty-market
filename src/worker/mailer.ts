@@ -4,6 +4,8 @@ import type { Envelope, SendResult } from './smtp';
 /** Sends a batch of messages over one connection; one result per message, in order. */
 export interface Mailer {
   send(mails: Envelope[]): Promise<SendResult[]>;
+  /** Logs in and out without sending, to check the account. */
+  login?(): Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 export interface MailSettings {

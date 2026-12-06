@@ -30,7 +30,21 @@ const encoder = new TextEncoder();
 /** A leading dot on a line is doubled, so the server does not read it as the end of the message. */
 export const dotStuff = (data: string) => data.replace(/(^|\r\n)\./g, '$1..');
 
-export async function smtpSend(io: Duplex, auth: { user: string; password: string }, mails: Envelope[], helo: string): Promise<SendResult[]> {
+/** Connects and logs in, then leaves: checks the account without sending anything. */
+export async function smtpLogin(io: Duplex, auth: { user: string; password: string }, helo: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  // A login is a send of nothing; smtpSend reports a failed greeting or AUTH as the result of every message.
+  const probe: Envelope = { from: '', to: [], data: '' };
+  const [result] = await smtpSend(io, auth, [probe], helo, { loginOnly: true });
+  return result.ok ? { ok: true } : { ok: false, error: result.error };
+}
+
+export async function smtpSend(
+  io: Duplex,
+  auth: { user: string; password: string },
+  mails: Envelope[],
+  helo: string,
+  opts: { loginOnly?: boolean } = {},
+): Promise<SendResult[]> {
   const reader = io.readable.getReader();
   const writer = io.writable.getWriter();
   const decoder = new TextDecoder();
@@ -81,6 +95,11 @@ export async function smtpSend(io: Duplex, auth: { user: string; password: strin
     failRest(err instanceof Error ? err.message : String(err));
     await writer.close().catch(() => {});
     return results;
+  }
+  if (opts.loginOnly) {
+    await cmd('QUIT', [221]).catch(() => {});
+    await writer.close().catch(() => {});
+    return mails.map(() => ({ ok: true as const, rejected: [] }));
   }
 
   for (const mail of mails) {

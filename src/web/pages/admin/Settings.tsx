@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { DutyType, ListItem, ListKind, Lists, MailStatus } from '../../../shared/types';
+import { HEALTH_LABEL, type DutyType, type HealthReport, type ListItem, type ListKind, type Lists, type MailStatus } from '../../../shared/types';
 import { api } from '../../api';
 import { fmtDateTime } from '../../format';
 import { Button, Card, ErrorBox, Input, Loading, PageTitle, Section, Switch, useAction } from '../../ui';
@@ -32,7 +32,61 @@ export function AdminSettings() {
         <DutyTypes types={lists.dutyTypes} onChange={setLists} />
       </Section>
       <MailSection />
+      <HealthSection />
     </div>
+  );
+}
+
+const MARK = { ok: { sign: '✓', tone: 'text-emerald-700' }, fail: { sign: '✗', tone: 'text-red-700' }, skip: { sign: '–', tone: 'text-gray-400' } };
+
+/** The site's own check of the settings outside the code: Firebase, Google sign-in, Gmail, the 5-minute task. */
+function HealthSection() {
+  const [report, setReport] = useState<HealthReport | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const { busy, run } = useAction();
+  useEffect(() => {
+    api<HealthReport | null>('GET', '/api/admin/health')
+      .then(setReport)
+      .catch((e) => setError(e.message));
+  }, []);
+  const check = () => void run('check', async () => setReport(await api<HealthReport>('POST', '/api/admin/health')));
+
+  return (
+    <Section title="בדיקת מערכת">
+      <Card className="space-y-3 text-sm">
+        <p className="text-gray-600">
+          האתר בודק בעצמו, פעם ביום, את ההגדרות שמשתמש חדש תלוי בהן: Firebase, כניסה עם Google, הרשמה, שליחת מיילים וסגירת המכרזים. כשמשהו
+          מפסיק לעבוד, או חוזר לעבוד, נשלח מייל למנהלים.
+        </p>
+        {report === undefined ? (
+          error ? (
+            <ErrorBox error={error} />
+          ) : (
+            <Loading />
+          )
+        ) : report === null ? (
+          <p className="text-gray-500">עוד לא בוצעה בדיקה.</p>
+        ) : (
+          <>
+            <ul className="space-y-1.5">
+              {report.checks.map((c) => (
+                <li key={c.id} className="flex gap-2">
+                  <span className={`w-4 shrink-0 font-bold ${MARK[c.status].tone}`}>{MARK[c.status].sign}</span>
+                  <span>
+                    <span className="font-medium">{HEALTH_LABEL[c.id]}</span>
+                    <span className={c.status === 'fail' ? 'text-red-700' : 'text-gray-500'}> · {c.detail}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-gray-400">נבדק: {fmtDateTime(report.checkedAt)}</p>
+          </>
+        )}
+        <Button kind="secondary" busy={busy === 'check'} onClick={check}>
+          בדיקה עכשיו
+        </Button>
+      </Card>
+    </Section>
   );
 }
 

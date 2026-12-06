@@ -1,7 +1,7 @@
 // MIME building and the SMTP conversation, against a scripted fake server.
 import { describe, expect, it } from 'vitest';
 import { composeMessage, encodeWords, rfc5322Date } from '../src/worker/mime';
-import { dotStuff, smtpSend, type Envelope } from '../src/worker/smtp';
+import { dotStuff, smtpLogin, smtpSend, type Envelope } from '../src/worker/smtp';
 import { decodeHeader, parseMail } from './mail-helpers';
 
 const sample = (over: Partial<Parameters<typeof composeMessage>[0]> = {}) =>
@@ -131,6 +131,18 @@ const auth = { user: 'bot@test.com', password: 'secret' };
 const mail = (to: string[], data = sample()): Envelope => ({ from: 'bot@test.com', to, data });
 
 describe('smtp', () => {
+  it('can log in and out without sending, to check the account', async () => {
+    const good = fakeServer();
+    expect(await smtpLogin(good.io, auth, 'h')).toEqual({ ok: true });
+    expect(good.commands.map((c) => c.split(' ')[0])).toEqual(['EHLO', 'AUTH', 'QUIT']);
+    expect(good.messages).toHaveLength(0);
+
+    const bad = fakeServer({ password: 'other' });
+    const r = await smtpLogin(bad.io, auth, 'h');
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toContain('535');
+  });
+
   it('sends several messages on one connection', async () => {
     const s = fakeServer({ reject: ['ghost@test.com'] });
     const results = await smtpSend(s.io, auth, [mail(['a@test.com', 'ghost@test.com', 'b@test.com']), mail(['c@test.com'])], 'example.test');

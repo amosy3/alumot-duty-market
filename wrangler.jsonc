@@ -11,8 +11,9 @@
   // No database_id on purpose: the first `wrangler deploy` creates the database.
   // The Worker creates its own tables on first use (src/worker/schema.ts).
   "d1_databases": [{ "binding": "DB", "database_name": "alumot-duty-market" }],
-  // Closes auctions whose deadline has passed.
-  "triggers": { "crons": ["*/5 * * * *"] },
+  // Every 5 minutes: closes auctions whose deadline has passed and sends email notices.
+  // Once a day (DAILY_CRON in src/worker/health.ts): the site checks its own settings and emails the admins on a problem.
+  "triggers": { "crons": ["*/5 * * * *", "17 4 * * *"] },
   // Public values only. The Firebase web config is not secret.
   "vars": {
     "FIREBASE_PROJECT_ID": "alumot-duty-market",
