@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { authClient, authErrorMessage, type AuthUser } from '../auth';
 import { Button, Card, ErrorBox, Field, Input } from '../ui';
 
-function Frame({ children }: { children: React.ReactNode }) {
+export function Frame({ children }: { children: React.ReactNode }) {
   return (
     <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-6 px-4 py-10">
       <div className="text-center">
@@ -130,12 +130,27 @@ function VerifyEmail({ email, onVerified }: { email: string; onVerified: (u: Aut
       setBusy(false);
     }
   };
+  // Back on this tab after clicking the link: continue by itself.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      client.reload!()
+        .then((u) => u?.emailVerified && onVerified(u))
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [client, onVerified]);
   return (
     <Frame>
       <div className="space-y-4">
         <h2 className="text-lg font-semibold">צריך לאמת את כתובת המייל</h2>
         <p className="text-sm text-gray-600">
           שלחנו קישור אימות ל-<span dir="ltr" className="font-medium">{email}</span>. אחרי שתפתח אותו, לחץ "אימתתי".
+        </p>
+        <p className="text-xs text-gray-500">
+          המייל נשלח דרך Firebase, שירות הכניסה של Google שהאתר משתמש בו, מכתובת שמסתיימת ב-<span dir="ltr">firebaseapp.com</span>. לא הגיע תוך
+          דקה? כדאי לבדוק בספאם.
         </p>
         <ErrorBox error={error} />
         {msg && <p className="text-sm text-emerald-700">{msg}</p>}

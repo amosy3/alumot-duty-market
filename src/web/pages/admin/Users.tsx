@@ -64,7 +64,14 @@ export function AdminUsers({ me }: { me: Me }) {
                 u={u}
                 types={lists.dutyTypes.filter((d) => d.active)}
                 busy={busy}
-                onApprove={(ex) => void post(`approve-${u.id}`, `/api/admin/users/${u.id}/approve`, { exemptionDutyTypeIds: ex }, `${u.fullName} אושר וקיבל 100 שיבולים`)}
+                onApprove={(ex, note) =>
+                  void post(
+                    `approve-${u.id}`,
+                    `/api/admin/users/${u.id}/approve`,
+                    { exemptionDutyTypeIds: ex, exemptionNote: note },
+                    `${u.fullName} אושר וקיבל 100 שיבולים`,
+                  )
+                }
                 onReject={() => confirm(`לדחות את ${u.fullName}?`) && void post(`reject-${u.id}`, `/api/admin/users/${u.id}/reject`, {}, 'הבקשה נדחתה')}
               />
             ))}
@@ -172,10 +179,11 @@ function PendingCard({
   u: AdminUser;
   types: { id: number; name: string }[];
   busy: string | null;
-  onApprove: (exemptions: number[]) => void;
+  onApprove: (exemptions: number[], note: string) => void;
   onReject: () => void;
 }) {
   const [ex, setEx] = useState<number[]>(u.exemptions.map((e) => e.dutyTypeId));
+  const [note, setNote] = useState(u.exemptionNote);
   return (
     <Card className="space-y-3">
       <div>
@@ -185,13 +193,12 @@ function PendingCard({
         </p>
         <p className="text-sm text-gray-600">{[u.branch, u.rank, u.serviceStatus].join(' · ')}</p>
       </div>
-      {u.exemptionNote ? (
-        <div className="space-y-2 rounded-xl bg-amber-50 p-3">
-          <p className="text-sm">
-            <span className="text-gray-500">כתב על פטורים: </span>
-            <span className="whitespace-pre-line">{u.exemptionNote}</span>
-          </p>
-          <p className="text-xs text-gray-500">סמן את סוגי התורנויות שהפטור חל עליהם. פטור כללי בלי סוג נשאר בטקסט, ותראה אותו כשתבחר משתתפים למכרז.</p>
+      <div className={`space-y-3 rounded-xl p-3 ${u.exemptionNote ? 'bg-amber-50' : 'bg-gray-50'}`}>
+        <Field label="פטורים" hint={u.exemptionNote ? 'מה שהמשתמש כתב בהרשמה. אפשר לתקן או להוסיף.' : 'המשתמש לא כתב פטורים. אפשר להוסיף כאן.'}>
+          <TextArea value={note} maxLength={500} rows={2} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-gray-700">סוגי תורנויות שהוא פטור מהם</p>
           <div className="flex flex-wrap gap-2">
             {types.map((d) => (
               <Chip key={d.id} selected={ex.includes(d.id)} onClick={() => setEx(ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id])}>
@@ -199,12 +206,11 @@ function PendingCard({
               </Chip>
             ))}
           </div>
+          <p className="text-xs text-gray-500">פטור כללי בלי סוג נשאר בטקסט, ומופיע ליד השם כשבוחרים משתתפים למכרז.</p>
         </div>
-      ) : (
-        <p className="text-sm text-gray-500">לא כתב פטורים.</p>
-      )}
+      </div>
       <div className="flex gap-2">
-        <Button busy={busy === `approve-${u.id}`} onClick={() => onApprove(ex)}>
+        <Button busy={busy === `approve-${u.id}`} onClick={() => onApprove(ex, note)}>
           אישור
         </Button>
         <Button kind="danger" busy={busy === `reject-${u.id}`} onClick={onReject}>

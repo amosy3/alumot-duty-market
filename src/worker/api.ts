@@ -90,8 +90,8 @@ route('PUT', '/api/auto-bids', 'active', async (c) => {
 // ---- duty officers and admins
 route('GET', '/api/admin/users', 'staff', async (c) => svc.adminUsers(c.db));
 route('POST', '/api/admin/users/:id/approve', 'staff', async (c) => {
-  const { exemptionDutyTypeIds } = await c.body<{ exemptionDutyTypeIds: unknown }>();
-  await svc.approveUser(c.db, intParam(c), exemptionDutyTypeIds, c.now);
+  const { exemptionDutyTypeIds, exemptionNote } = await c.body<{ exemptionDutyTypeIds: unknown; exemptionNote?: unknown }>();
+  await svc.approveUser(c.db, intParam(c), exemptionDutyTypeIds, c.now, exemptionNote);
   return ok;
 });
 route('POST', '/api/admin/users/:id/reject', 'staff', async (c) => {

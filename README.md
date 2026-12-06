@@ -51,7 +51,15 @@
    - `SMTP_PASSWORD`: סיסמת האפליקציה.
 3. **Deploy**, ואז במסך **הגדרות** באתר לוחצים "שליחת מייל בדיקה אליי".
 
-בלי שני הסודות האלה האתר עובד כרגיל, רק בלי מיילים. כל משתמש יכול לכבות את המיילים שלו בפרופיל. שרת אחר במקום Gmail: `SMTP_HOST` ו-`SMTP_PORT` (ברירת המחדל `smtp.gmail.com` ו-465, עם TLS).
+### 6. מיילי האימות ואיפוס הסיסמה
+
+את המיילים האלה שולח Firebase, ואת הגוף של מייל האימות אי אפשר לשנות. אפשר לקבוע את השם, השולח, הנושא והקישור:
+
+1. **Project settings → General → Public-facing name**: `בורסת התורנויות · אלומות` (מופיע בגוף המייל).
+2. **Authentication → Templates**: שפת התבניות עברית. ב-**Email address verification** וב-**Password reset**: Sender name `בורסת התורנויות · אלומות` ונושא בעברית.
+3. באותו מסך, **Customize action URL**: `https://alumot-duty-market.amosy3.workers.dev/auth/action`. הקישורים במיילים נפתחים אז בעמוד של האתר (`src/web/pages/EmailAction.tsx`) במקום בעמוד של Firebase.
+
+בלי שני הסודות של סעיף 5 האתר עובד כרגיל, רק בלי מיילים. כל משתמש יכול לכבות את המיילים שלו בפרופיל. שרת אחר במקום Gmail: `SMTP_HOST` ו-`SMTP_PORT` (ברירת המחדל `smtp.gmail.com` ו-465, עם TLS).
 
 ## פיתוח מקומי
 

@@ -152,7 +152,14 @@ const V3: string[] = [
   `CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status, next_at)`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3];
+// v4: every auction keeps its own opening price. Staff can change it when opening; existing auctions keep their type's price.
+const V4: string[] = [
+  `ALTER TABLE auctions ADD COLUMN opening_price_cents INTEGER`,
+  `UPDATE auctions SET opening_price_cents = (SELECT d.opening_price_cents FROM duty_types d WHERE d.id = auctions.duty_type_id)
+   WHERE opening_price_cents IS NULL`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4];
 
 let ready: Promise<void> | null = null;
 

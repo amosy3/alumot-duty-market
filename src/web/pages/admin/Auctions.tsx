@@ -120,11 +120,15 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const { busy, run } = useAction();
   const type = types.find((t) => t.id === dutyTypeId);
+  const defaultPrice = (t?: { openingPrice: number | null }) => (t?.openingPrice === null || t?.openingPrice === undefined ? '' : String(t.openingPrice));
+  const [openingPrice, setOpeningPrice] = useState(() => defaultPrice(types[0]));
+  const priceValid = /^\d+$/.test(openingPrice.trim());
   const people = useMemo(() => toPeople(users, dutyTypeId), [users, dutyTypeId]);
 
   // Switching the duty type can make people already picked exempt: they drop out.
   const changeType = (id: number) => {
     setDutyTypeId(id);
+    setOpeningPrice(defaultPrice(types.find((t) => t.id === id)));
     const exempt = new Set(toPeople(users, id).filter((p) => p.exempt).map((p) => p.id));
     const dropped = [...selected].filter((x) => exempt.has(x));
     if (dropped.length) {
@@ -146,6 +150,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         dutyStart: fromLocalInput(dutyStart),
         dutyEnd: fromLocalInput(dutyEnd),
         deadline: fromLocalInput(deadline),
+        openingPrice: Number(openingPrice),
         poolUserIds: pool.map((p) => p.id),
       });
       toast(r.forced ? 'היה פושט רגל בפוטנציאל: התורנות שובצה אוטומטית' : 'המכרז נפתח');
@@ -160,16 +165,26 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
           ביטול
         </Button>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-3">
         <Field label="סוג תורנות">
           <Select value={dutyTypeId} onChange={(e) => changeType(Number(e.target.value))} options={types.map((t) => ({ value: t.id, label: t.name }))} />
         </Field>
         <Field label="כותרת" hint="ריק = שם הסוג">
           <Input value={title} maxLength={120} placeholder={type?.name} onChange={(e) => setTitle(e.target.value)} />
         </Field>
+        <Field
+          label="מחיר פתיחה (שיבולים)"
+          hint={
+            type?.openingPrice === null || type?.openingPrice === undefined
+              ? 'לסוג הזה אין מחיר ברירת מחדל. אפשר לקבוע אחד במסך ההגדרות.'
+              : openingPrice.trim() === String(type.openingPrice)
+                ? 'ברירת המחדל של הסוג. שינוי כאן חל רק על המכרז הזה.'
+                : `ברירת המחדל של הסוג: ${fmtNum(type.openingPrice)}. השינוי חל רק על המכרז הזה.`
+          }
+        >
+          <Input type="number" inputMode="numeric" min={0} step={1} value={openingPrice} onChange={(e) => setOpeningPrice(e.target.value)} />
+        </Field>
       </div>
-      {type && type.openingPrice === null && <ErrorBox error="לסוג הזה אין מחיר פתיחה. קבע אותו במסך ההגדרות לפני שפותחים מכרז." />}
-      {type && type.openingPrice !== null && <p className="text-sm text-gray-500">מחיר פתיחה: {fmtNum(type.openingPrice)} שיבולים</p>}
       <Field label="תיאור">
         <TextArea value={description} maxLength={2000} onChange={(e) => setDescription(e.target.value)} />
       </Field>
@@ -199,7 +214,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         <TransferList people={people} selected={selected} onChange={setSelected} order={orderOf(lists)} emptyChosen="לא נבחר אף אחד: כל הזמינים ישתתפו" />
       </div>
       <BankruptWarning names={pool.filter((p) => p.bankrupt).map((p) => p.name)} />
-      <Button busy={busy === 'publish'} disabled={pool.length < 2 || !type || type.openingPrice === null || !deadline} onClick={() => void publish()}>
+      <Button busy={busy === 'publish'} disabled={pool.length < 2 || !type || !priceValid || !deadline} onClick={() => void publish()}>
         {everyone ? `פרסום לכל הזמינים (${pool.length})` : `פרסום לנבחרים (${pool.length})`}
       </Button>
     </Card>
@@ -251,6 +266,7 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
           <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
             <Badge>{a.dutyTypeName}</Badge>
             {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
+            {a.openingPrice !== null && <span>מחיר פתיחה: {fmtNum(a.openingPrice)}</span>}
           </div>
         </div>
         {a.status === 'open' ? (

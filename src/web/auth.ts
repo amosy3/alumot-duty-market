@@ -1,5 +1,8 @@
 import { initializeApp } from 'firebase/app';
 import {
+  applyActionCode,
+  checkActionCode,
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
@@ -9,6 +12,8 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  verifyPasswordResetCode,
+  type ActionCodeSettings,
   type Auth,
 } from 'firebase/auth';
 
@@ -29,8 +34,19 @@ export interface AuthClient {
   resetPassword?(email: string): Promise<void>;
   resendVerification?(): Promise<void>;
   reload?(): Promise<AuthUser | null>;
+  /** The links in Firebase's emails, handled on our own page (/auth/action). */
+  emailActions?: EmailActions;
   // dev only
   devSignIn?(email: string): void;
+}
+
+export interface EmailActions {
+  verifyEmail(code: string): Promise<void>;
+  /** Returns the account's email. */
+  checkResetCode(code: string): Promise<string>;
+  confirmReset(code: string, password: string): Promise<void>;
+  /** Undoes an email change; returns the restored email. */
+  recoverEmail(code: string): Promise<string>;
 }
 
 interface Config {
@@ -59,6 +75,16 @@ function firebaseClient(config: Config): AuthClient {
   const app = initializeApp(config.firebase);
   const auth: Auth = getAuth(app);
   auth.languageCode = 'he';
+  // Links in Firebase's emails carry the site's address, so the "continue" step lands back here.
+  const withContinue = async (send: (settings?: ActionCodeSettings) => Promise<void>) => {
+    try {
+      await send({ url: `${window.location.origin}/` });
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') await send();
+      else throw err;
+    }
+  };
   const toUser = () => (auth.currentUser ? { email: auth.currentUser.email ?? '', emailVerified: auth.currentUser.emailVerified } : null);
   return {
     kind: 'firebase',
@@ -76,16 +102,35 @@ function firebaseClient(config: Config): AuthClient {
     },
     emailSignUp: async (email, password) => {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
-      await sendEmailVerification(cred.user);
+      await withContinue((s) => sendEmailVerification(cred.user, s));
     },
-    resetPassword: (email) => sendPasswordResetEmail(auth, email),
+    resetPassword: (email) => withContinue((s) => sendPasswordResetEmail(auth, email, s)),
     resendVerification: async () => {
-      if (auth.currentUser) await sendEmailVerification(auth.currentUser);
+      const user = auth.currentUser;
+      if (user) await withContinue((s) => sendEmailVerification(user, s));
     },
     reload: async () => {
       await auth.currentUser?.reload();
       await auth.currentUser?.getIdToken(true); // refresh the email_verified claim
       return toUser();
+    },
+    emailActions: {
+      verifyEmail: async (code) => {
+        await applyActionCode(auth, code);
+        // Signed in on this browser: refresh now, so the site opens without another click.
+        await auth.authStateReady();
+        if (auth.currentUser) {
+          await auth.currentUser.reload();
+          await auth.currentUser.getIdToken(true);
+        }
+      },
+      checkResetCode: (code) => verifyPasswordResetCode(auth, code),
+      confirmReset: (code, password) => confirmPasswordReset(auth, code, password),
+      recoverEmail: async (code) => {
+        const info = await checkActionCode(auth, code);
+        await applyActionCode(auth, code);
+        return info.data.email ?? '';
+      },
     },
   };
 }
@@ -133,6 +178,9 @@ const FIREBASE_ERRORS: Record<string, string> = {
   'auth/too-many-requests': 'יותר מדי ניסיונות. נסה שוב בעוד כמה דקות.',
   'auth/network-request-failed': 'אין חיבור לרשת',
   'auth/unauthorized-domain': 'הכתובת של האתר לא מאושרת ב-Firebase (Authorized domains).',
+  'auth/expired-action-code': 'פג התוקף של הקישור.',
+  'auth/invalid-action-code': 'הקישור לא תקין, או שכבר השתמשו בו.',
+  'auth/user-disabled': 'החשבון הזה הושבת.',
 };
 
 export function authErrorMessage(err: unknown): string {

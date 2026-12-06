@@ -292,10 +292,12 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
     duty_start: string | null;
     duty_end: string | null;
     deadline: string;
+    opening_cents: number | null;
     pool_size: number;
   }>(
     db,
     `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline,
+       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
        (SELECT COUNT(*) FROM auction_pool p2 WHERE p2.auction_id = a.id) AS pool_size
      FROM auctions a
      JOIN auction_pool p ON p.auction_id = a.id AND p.user_id = ?
@@ -324,6 +326,7 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
       dutyStart: a.duty_start,
       dutyEnd: a.duty_end,
       deadline: a.deadline,
+      openingPrice: fromCentsOrNull(a.opening_cents),
       poolSize: a.pool_size,
       bidCount: bids.length,
       lowest: s.lowest,
@@ -529,7 +532,9 @@ export async function createAuction(
     Number(input.dutyTypeId),
   );
   if (!type || type.active !== 1) throw bad('סוג התורנות לא קיים');
-  if (type.opening_price_cents === null) throw bad('קודם צריך לקבוע מחיר פתיחה לסוג התורנות הזה, במסך ההגדרות');
+  // The type's price is the default; staff may set another one for this auction only.
+  const openingCents = priceCents(input.openingPrice) ?? type.opening_price_cents;
+  if (openingCents === null) throw bad('צריך לקבוע מחיר פתיחה למכרז');
 
   const poolIds = idList(input.poolUserIds);
   if (poolIds.length < MIN_POOL) throw bad('בפוטנציאל צריכים להיות לפחות שני אנשים');
@@ -541,7 +546,7 @@ export async function createAuction(
   if (exemptInPool.length) throw bad(`פטורים מסוג התורנות הזה: ${exemptInPool.join(', ')}`);
 
   const pool = poolIds.map((id) => toPoolMember(members.get(id)!));
-  const ref = await refPrice(db, type.id, type.opening_price_cents);
+  const ref = await refPrice(db, type.id, openingCents);
   const forced = resolveForced(pool, ref, rng);
   const id = crypto.randomUUID();
   const poolJson = JSON.stringify(poolIds);
@@ -549,8 +554,8 @@ export async function createAuction(
   const insertAuction = db
     .prepare(
       `INSERT INTO auctions (id, duty_type_id, title, description, duty_start, duty_end, deadline, status, method, winner_id,
-         price_cents, created_by, created_at, closed_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+         price_cents, created_by, created_at, closed_at, opening_price_cents)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
     )
     .bind(
       id,
@@ -567,6 +572,7 @@ export async function createAuction(
       actor.id,
       now,
       forced ? now : null,
+      openingCents,
     );
   const insertPool = db.prepare(`INSERT INTO auction_pool (auction_id, user_id) SELECT ?, value FROM json_each(?)`).bind(id, poolJson);
 
@@ -678,7 +684,8 @@ export async function closeAuction(
 
   const a = await first<{ duty_type_id: number; opening_price_cents: number | null }>(
     db,
-    `SELECT a.duty_type_id, d.opening_price_cents FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id WHERE a.id = ?`,
+    `SELECT a.duty_type_id, COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents
+     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id WHERE a.id = ?`,
     auctionId,
   );
   const pool = (await poolOf(db, auctionId)).map(toPoolMember);
@@ -768,6 +775,7 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
     duty_start: string | null;
     duty_end: string | null;
     deadline: string;
+    opening_cents: number | null;
     status: AdminAuction['status'] | 'closing' | 'voiding';
     method: AdminAuction['method'];
     winner_id: number | null;
@@ -780,6 +788,7 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
   }>(
     db,
     `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline,
+       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
        a.status, a.method, a.winner_id, w.full_name AS winner_name, a.price_cents, c.full_name AS created_by_name,
        a.created_at, a.closed_at, a.note
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id
@@ -814,6 +823,7 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
       dutyStart: a.duty_start,
       dutyEnd: a.duty_end,
       deadline: a.deadline,
+      openingPrice: fromCentsOrNull(a.opening_cents),
       status,
       method: a.method,
       winnerId: a.winner_id,
@@ -874,12 +884,16 @@ async function getUser(db: D1Database, id: number): Promise<UserRow> {
 }
 
 /** Approval activates the user, sets the approved exemptions and grants 100 shibolim, once. */
-export async function approveUser(db: D1Database, userId: number, exemptionIds: unknown, now: string): Promise<void> {
+export async function approveUser(db: D1Database, userId: number, exemptionIds: unknown, now: string, exemptionNote?: unknown): Promise<void> {
   const u = await getUser(db, userId);
   if (u.status !== 'pending') throw conflict('המשתמש לא ממתין לאישור');
   const ids = idList(exemptionIds);
+  // The approver may correct or add to what the person wrote.
+  const note = exemptionNote === undefined ? u.exemption_note : cleanText(exemptionNote, 'פטורים', 500, false);
   await db.batch([
-    db.prepare(`UPDATE users SET status = 'active', approved_at = ? WHERE id = ? AND status = 'pending'`).bind(now, userId),
+    db
+      .prepare(`UPDATE users SET status = 'active', approved_at = ?, exemption_note = ? WHERE id = ? AND status = 'pending'`)
+      .bind(now, note, userId),
     db
       .prepare(
         `INSERT INTO ledger (user_id, amount_cents, kind, note, created_at)

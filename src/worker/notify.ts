@@ -144,7 +144,7 @@ async function planNotice(db: D1Database, s: MailSettings, row: OutboxRow, now: 
   const a = await first<AuctionFacts>(
     db,
     `SELECT a.title, a.description, d.name AS type_name, a.duty_start, a.duty_end, a.deadline, a.status, a.method, a.price_cents,
-       d.opening_price_cents, a.note, w.full_name AS winner_name,
+       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents, a.note, w.full_name AS winner_name,
        (SELECT COUNT(*) FROM auction_pool p WHERE p.auction_id = a.id) AS pool_size
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id
      WHERE a.id = ?`,

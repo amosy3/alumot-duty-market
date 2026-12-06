@@ -4,6 +4,7 @@ import { api, ApiError } from './api';
 import { authClient, initAuth, type AuthUser } from './auth';
 import { fmtNum, ROLE_LABEL } from './format';
 import { Dashboard } from './pages/Dashboard';
+import { EmailAction } from './pages/EmailAction';
 import { History } from './pages/History';
 import { HowItWorks } from './pages/HowItWorks';
 import { Login } from './pages/Login';
@@ -75,6 +76,8 @@ function Root() {
         <ErrorBox error={bootError} />
       </Centered>
     );
+  // Links from the account emails (verify address, reset password) open on /auth/action.
+  if (ready && window.location.pathname.startsWith('/auth/action')) return <EmailAction />;
   if (!ready || authUser === undefined) return <Loading />;
   if (!authUser || !authUser.emailVerified) return <Login authUser={authUser} onVerified={(u) => setAuthUser(u)} />;
   if (meError)

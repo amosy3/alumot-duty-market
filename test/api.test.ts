@@ -102,13 +102,18 @@ describe('registration and approval', () => {
   it('approval grants 100 shibolim exactly once', async () => {
     for (const u of users) {
       const keep = u === users[3] ? [lists.dutyTypes[2].id] : [];
-      expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[u]}/approve`, { exemptionDutyTypeIds: keep })).status).toBe(200);
+      // The approver can add an exemption the person did not write (users[2]); without the field, the text stays.
+      const body = u === users[2] ? { exemptionDutyTypeIds: [lists.dutyTypes[5].id], exemptionNote: 'פטור מתורנויות ערב' } : { exemptionDutyTypeIds: keep };
+      expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[u]}/approve`, body)).status).toBe(200);
     }
     expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[users[0]]}/approve`, { exemptionDutyTypeIds: [] })).status).toBe(409);
     for (const u of users) expect(await balanceOf(u)).toBe(100);
     const me = (await call<{ me: Me }>(users[3], 'GET', '/api/me')).data.me;
     expect(me.exemptions).toEqual([{ dutyTypeId: lists.dutyTypes[2].id, status: 'approved' }]);
     expect(me.exemptionNote).toBe('פטור מעבודה פיזית ומשמירות לילה');
+    const added = (await call<{ me: Me }>(users[2], 'GET', '/api/me')).data.me;
+    expect(added.exemptionNote).toBe('פטור מתורנויות ערב');
+    expect(added.exemptions).toEqual([{ dutyTypeId: lists.dutyTypes[5].id, status: 'approved' }]);
   });
 
   it('staff can edit the exemption text', async () => {

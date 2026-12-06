@@ -147,7 +147,10 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
           {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
         </div>
         {a.description && <p className="whitespace-pre-line text-sm text-gray-600">{a.description}</p>}
-        <p className="text-xs text-gray-400">מועד אחרון: {fmtDateTime(a.deadline)}</p>
+        <p className="text-xs text-gray-400">
+          מועד אחרון: {fmtDateTime(a.deadline)}
+          {a.openingPrice !== null && ` · מחיר פתיחה: ${fmtNum(a.openingPrice)} שיבולים`}
+        </p>
       </div>
 
       <div className="grid grid-cols-3 gap-2 rounded-xl bg-gray-50 p-3 text-center">

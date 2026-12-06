@@ -68,6 +68,7 @@ export interface OpenAuctionView {
   dutyStart: string | null;
   dutyEnd: string | null;
   deadline: string;
+  openingPrice: number | null;
   poolSize: number;
   bidCount: number;
   lowest: number | null;
@@ -167,6 +168,7 @@ export interface AdminAuction {
   dutyStart: string | null;
   dutyEnd: string | null;
   deadline: string;
+  openingPrice: number | null;
   status: AuctionStatus;
   method: Method | null;
   winnerId: number | null;
@@ -188,6 +190,8 @@ export interface CreateAuctionInput {
   dutyStart: string | null;
   dutyEnd: string | null;
   deadline: string;
+  /** Shibolim. Leave out to use the duty type's opening price. */
+  openingPrice?: number | null;
   poolUserIds: number[];
 }
 
