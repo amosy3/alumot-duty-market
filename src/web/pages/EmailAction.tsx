@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../api';
 import { authClient, authErrorMessage } from '../auth';
 import { Button, ErrorBox, Field, Input, Spinner } from '../ui';
 import { Frame } from './Login';
@@ -22,14 +23,19 @@ function sameSite(raw: string | null): string {
 
 const RETRY_HINT: Record<string, string> = {
   verifyEmail: 'אם כבר אימתת את הכתובת, פשוט היכנס. אחרת, היכנס ובקש מייל אימות חדש.',
+  siteVerify: 'אם כבר אימתת את הכתובת, פשוט היכנס. אחרת, היכנס ובקש מייל אימות חדש.',
   resetPassword: 'אפשר לבקש קישור חדש במסך הכניסה, ב"שכחתי סיסמה".',
 };
 
-/** Where the links in the account emails land: verifying an address, resetting a password, undoing an address change. */
+/**
+ * Where the links in the account emails land: verifying an address (the site's own link, or Firebase's),
+ * resetting a password, undoing an address change.
+ */
 export function EmailAction() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') ?? '';
   const code = params.get('oobCode') ?? '';
+  const token = params.get('token') ?? '';
   const next = sameSite(params.get('continueUrl'));
   const [state, setState] = useState<State>({ kind: 'working' });
   const started = useRef(false); // a link's code works once
@@ -37,15 +43,19 @@ export function EmailAction() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+    const verified = () => setState({ kind: 'done', title: 'כתובת המייל אומתה', text: 'תודה! אפשר להמשיך לבורסת התורנויות.', action: 'המשך לאתר' });
+    if (mode === 'siteVerify') {
+      if (!token) return setState({ kind: 'error', text: 'הקישור חסר או קטוע. נסה לפתוח אותו שוב מהמייל.' });
+      void api('POST', '/api/verify-email/confirm', { token }).then(verified, (err) =>
+        setState({ kind: 'error', text: err instanceof ApiError ? err.message : 'אין חיבור לשרת. נסה שוב בעוד רגע.' }),
+      );
+      return;
+    }
     const actions = authClient().emailActions;
     const fail = (err: unknown) => setState({ kind: 'error', text: authErrorMessage(err) });
     if (!actions) return setState({ kind: 'error', text: 'קישורים ממיילים לא פעילים בהרצה מקומית.' });
     if (!code) return setState({ kind: 'error', text: 'הקישור חסר או קטוע. נסה לפתוח אותו שוב מהמייל.' });
-    if (mode === 'verifyEmail')
-      actions.verifyEmail(code).then(
-        () => setState({ kind: 'done', title: 'כתובת המייל אומתה', text: 'תודה! אפשר להמשיך לבורסת התורנויות.', action: 'המשך לאתר' }),
-        fail,
-      );
+    if (mode === 'verifyEmail') actions.verifyEmail(code).then(verified, fail);
     else if (mode === 'resetPassword') actions.checkResetCode(code).then((email) => setState({ kind: 'reset', email }), fail);
     else if (mode === 'recoverEmail')
       actions.recoverEmail(code).then(
@@ -59,7 +69,7 @@ export function EmailAction() {
         fail,
       );
     else setState({ kind: 'error', text: 'הקישור לא מוכר.' });
-  }, [code, mode]);
+  }, [code, mode, token]);
 
   return (
     <Frame>

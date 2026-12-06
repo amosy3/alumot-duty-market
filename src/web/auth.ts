@@ -32,7 +32,10 @@ export interface AuthClient {
   emailSignIn?(email: string, password: string): Promise<void>;
   emailSignUp?(email: string, password: string): Promise<void>;
   resetPassword?(email: string): Promise<void>;
+  /** Firebase's own verification email: the fallback when the site cannot send its own. */
   resendVerification?(): Promise<void>;
+  /** This browser created the account a moment ago (Firebase sends nothing by itself). */
+  justSignedUp?(): boolean;
   reload?(): Promise<AuthUser | null>;
   /** The links in Firebase's emails, handled on our own page (/auth/action). */
   emailActions?: EmailActions;
@@ -91,6 +94,7 @@ function firebaseClient(config: Config): AuthClient {
     }
   };
   const toUser = () => (auth.currentUser ? { email: auth.currentUser.email ?? '', emailVerified: auth.currentUser.emailVerified } : null);
+  let signedUpUid: string | null = null;
   return {
     kind: 'firebase',
     onChange: (cb) => onAuthStateChanged(auth, () => cb(toUser())),
@@ -105,10 +109,12 @@ function firebaseClient(config: Config): AuthClient {
     emailSignIn: async (email, password) => {
       await signInWithEmailAndPassword(auth, email, password);
     },
+    // The verification email is sent by the verify screen, through the site when it can.
     emailSignUp: async (email, password) => {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
-      await withContinue((s) => sendEmailVerification(cred.user, s));
+      signedUpUid = cred.user.uid;
     },
+    justSignedUp: () => signedUpUid !== null && signedUpUid === auth.currentUser?.uid,
     resetPassword: (email) => withContinue((s) => sendPasswordResetEmail(auth, email, s)),
     resendVerification: async () => {
       const user = auth.currentUser;
@@ -158,7 +164,9 @@ function devClient(): AuthClient {
     },
     headers: async (): Promise<Record<string, string>> => {
       const email = localStorage.getItem(KEY);
-      return email ? { 'x-dev-email': email } : {};
+      if (!email) return {};
+      // localStorage 'dev-unverified' = '1': act as an account whose address is not verified yet.
+      return localStorage.getItem('dev-unverified') === '1' ? { 'x-dev-email': email, 'x-dev-unverified': '1' } : { 'x-dev-email': email };
     },
     signOut: async () => {
       localStorage.removeItem(KEY);

@@ -40,6 +40,8 @@ function Root() {
   const [ready, setReady] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUser | null | undefined>(undefined);
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  /** The server's answer: an address counts as verified by Firebase's link or by the site's own. */
+  const [verified, setVerified] = useState<boolean | undefined>(undefined);
   const [meError, setMeError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -50,6 +52,7 @@ function Root() {
         unsub = client.onChange((u) => {
           setAuthUser(u);
           setMe(undefined);
+          setVerified(undefined);
         });
       })
       .catch((e) => setBootError(e instanceof Error ? e.message : 'שגיאה בטעינה'));
@@ -60,6 +63,7 @@ function Root() {
     setMeError(null);
     try {
       const r = await api<{ emailVerified: boolean; me: Me | null }>('GET', '/api/me');
+      setVerified(r.emailVerified);
       setMe(r.me);
     } catch (e) {
       setMeError(e instanceof ApiError ? e.message : 'השרת לא זמין');
@@ -67,8 +71,19 @@ function Root() {
   }, []);
 
   useEffect(() => {
-    if (authUser && authUser.emailVerified) void refreshMe();
+    if (authUser) void refreshMe();
   }, [authUser, refreshMe]);
+
+  /** The verify screen asks again: Firebase's flag first (its own link), then the server. */
+  const checkVerified = useCallback(async () => {
+    await authClient().reload?.();
+    const r = await api<{ emailVerified: boolean; me: Me | null }>('GET', '/api/me');
+    if (r.emailVerified) {
+      setMe(r.me);
+      setVerified(true);
+    }
+    return r.emailVerified;
+  }, []);
 
   if (bootError)
     return (
@@ -79,7 +94,7 @@ function Root() {
   // Links from the account emails (verify address, reset password) open on /auth/action.
   if (ready && window.location.pathname.startsWith('/auth/action')) return <EmailAction />;
   if (!ready || authUser === undefined) return <Loading />;
-  if (!authUser || !authUser.emailVerified) return <Login authUser={authUser} onVerified={(u) => setAuthUser(u)} />;
+  if (!authUser) return <Login authUser={null} check={checkVerified} />;
   if (meError)
     return (
       <Centered>
@@ -89,6 +104,8 @@ function Root() {
         </Button>
       </Centered>
     );
+  if (verified === undefined) return <Loading />;
+  if (!verified) return <Login authUser={authUser} check={checkVerified} />;
   if (me === undefined) return <Loading />;
   if (!me || me.status !== 'active') return <Onboarding me={me} onDone={refreshMe} />;
   return <Shell me={me} refreshMe={refreshMe} />;

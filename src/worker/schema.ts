@@ -226,7 +226,23 @@ const V6: string[] = [
   `CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status, next_at)`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6];
+// v7: the site's own email verification, sent from its own address (Firebase's emails were not always arriving).
+// Keyed by the Firebase account, because an unverified account has no users row yet.
+const V7: string[] = [
+  `CREATE TABLE IF NOT EXISTS email_checks (
+    auth_uid TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    token_hash TEXT,
+    expires_at TEXT,
+    sent_at TEXT,
+    sends INTEGER NOT NULL DEFAULT 0,
+    sends_day TEXT,
+    verified_at TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS email_checks_token ON email_checks(token_hash) WHERE token_hash IS NOT NULL`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7];
 
 let ready: Promise<void> | null = null;
 

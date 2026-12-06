@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { authClient, authErrorMessage, type AuthUser } from '../auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../api';
+import { authClient, authErrorMessage, mailFrom, type AuthUser } from '../auth';
 import { Button, Card, ErrorBox, Field, Input } from '../ui';
 
 export function Frame({ children }: { children: React.ReactNode }) {
@@ -15,8 +16,9 @@ export function Frame({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function Login({ authUser, onVerified }: { authUser: AuthUser | null; onVerified: (u: AuthUser | null) => void }) {
-  if (authUser && !authUser.emailVerified) return <VerifyEmail email={authUser.email} onVerified={onVerified} />;
+/** `check` asks again whether the address is verified (by Firebase's link or the site's own); true lets the person in. */
+export function Login({ authUser, check }: { authUser: AuthUser | null; check: () => Promise<boolean> }) {
+  if (authUser) return <VerifyEmail email={authUser.email} check={check} />;
   if (authClient().kind === 'dev') return <DevLogin />;
   return <LoginForm />;
 }
@@ -112,35 +114,101 @@ function LoginForm() {
   );
 }
 
-function VerifyEmail({ email, onVerified }: { email: string; onVerified: (u: AuthUser | null) => void }) {
+type SendOutcome = { status: 'sent'; to: string } | { status: 'wait'; retryAfter: number } | { status: 'verified' } | { status: 'fallback' };
+
+const COOLDOWN_S = 60;
+const isGmail = (email: string) => /@(gmail|googlemail)\.com$/i.test(email);
+
+function VerifyEmail({ email, check }: { email: string; check: () => Promise<boolean> }) {
   const client = authClient();
+  /** Who sent the last link: the site, from its own address, or Firebase. */
+  const [via, setVia] = useState<'site' | 'firebase' | null>(null);
+  const [waitUntil, setWaitUntil] = useState(0);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const check = async () => {
-    setBusy(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const opened = useRef(false);
+
+  const cooldown = (seconds: number) => setWaitUntil(Date.now() + seconds * 1000);
+
+  const send = useCallback(
+    async (auto: boolean) => {
+      setError(null);
+      setMsg(null);
+      if (!auto) setBusy('send');
+      try {
+        const r = await api<SendOutcome>('POST', '/api/verify-email/send', { auto });
+        if (r.status === 'verified') await check();
+        else if (r.status === 'sent') {
+          setVia('site');
+          cooldown(COOLDOWN_S);
+          if (!auto) setMsg('נשלח מייל חדש. הקישור מהמייל הקודם כבר לא פעיל.');
+        } else if (r.status === 'wait') {
+          setVia('site');
+          cooldown(r.retryAfter);
+        } else if (!auto || client.justSignedUp?.()) {
+          // The site cannot send right now: Firebase sends its own email instead.
+          await client.resendVerification!();
+          setVia('firebase');
+          cooldown(COOLDOWN_S);
+          if (!auto) setMsg('נשלח מייל חדש');
+        } else setVia('firebase');
+      } catch (e) {
+        setError(e instanceof ApiError ? e.message : authErrorMessage(e));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [check, client],
+  );
+
+  // On opening: send the first link (the server sends only if this address never got one).
+  useEffect(() => {
+    if (opened.current) return;
+    opened.current = true;
+    void send(true);
+  }, [send]);
+
+  // Back on this tab after clicking the link: continue by itself.
+  useEffect(() => {
+    const onVisible = () => document.visibilityState === 'visible' && void check().catch(() => {});
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [check]);
+
+  const left = Math.max(0, Math.ceil((waitUntil - now) / 1000));
+  useEffect(() => {
+    if (left <= 0) return;
+    const t = setTimeout(() => setNow(Date.now()), 1000);
+    return () => clearTimeout(t);
+  }, [left, now]);
+
+  const confirm = async () => {
+    setBusy('check');
+    setError(null);
+    setMsg(null);
+    try {
+      if (!(await check())) setError('הכתובת עדיין לא אומתה. פתח את הקישור במייל ונסה שוב.');
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : authErrorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const google = async () => {
+    setBusy('google');
     setError(null);
     try {
-      const u = await client.reload!();
-      if (u?.emailVerified) onVerified(u);
-      else setError('הכתובת עדיין לא אומתה. פתח את הקישור במייל ונסה שוב.');
+      await client.google!();
     } catch (e) {
       setError(authErrorMessage(e));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
-  // Back on this tab after clicking the link: continue by itself.
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
-      client.reload!()
-        .then((u) => u?.emailVerified && onVerified(u))
-        .catch(() => {});
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [client, onVerified]);
+
   return (
     <Frame>
       <div className="space-y-4">
@@ -148,31 +216,39 @@ function VerifyEmail({ email, onVerified }: { email: string; onVerified: (u: Aut
         <p className="text-sm text-gray-600">
           שלחנו קישור אימות ל-<span dir="ltr" className="font-medium">{email}</span>. אחרי שתפתח אותו, לחץ "אימתתי".
         </p>
-        <p className="text-xs text-gray-500">
-          המייל נשלח דרך Firebase, שירות הכניסה של Google שהאתר משתמש בו, מכתובת שמסתיימת ב-<span dir="ltr">firebaseapp.com</span>. לא הגיע תוך
-          דקה? כדאי לבדוק בספאם.
-        </p>
+        {via === 'site' && (
+          <p className="text-xs text-gray-500">
+            המייל נשלח מהכתובת <span dir="ltr">{mailFrom()}</span>, בשם "בורסת התורנויות". לא הגיע תוך כמה דקות? כדאי לבדוק בספאם, ב-Gmail גם
+            בכרטיסיות "קידומי מכירות" ו"עדכונים".
+          </p>
+        )}
+        {via === 'firebase' && (
+          <p className="text-xs text-gray-500">
+            המייל נשלח דרך Firebase, שירות הכניסה של Google שהאתר משתמש בו, מכתובת שמסתיימת ב-<span dir="ltr">firebaseapp.com</span>. לא הגיע
+            תוך כמה דקות? כדאי לבדוק בספאם.
+          </p>
+        )}
         <ErrorBox error={error} />
         {msg && <p className="text-sm text-emerald-700">{msg}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button busy={busy} onClick={() => void check()}>
+          <Button busy={busy === 'check'} onClick={() => void confirm()}>
             אימתתי
           </Button>
-          <Button
-            kind="secondary"
-            onClick={() =>
-              client
-                .resendVerification!()
-                .then(() => setMsg('נשלח מייל נוסף'))
-                .catch((e) => setError(authErrorMessage(e)))
-            }
-          >
-            שלח שוב
+          <Button kind="secondary" busy={busy === 'send'} disabled={left > 0} onClick={() => void send(false)}>
+            {left > 0 ? `שלח שוב (${left})` : 'שלח שוב'}
           </Button>
           <Button kind="ghost" onClick={() => void client.signOut()}>
             יציאה
           </Button>
         </div>
+        {isGmail(email) && client.google && (
+          <div className="space-y-2 border-t border-gray-100 pt-4">
+            <p className="text-sm text-gray-600">זו כתובת Gmail, אז אפשר גם להיכנס עם Google, בלי אימות.</p>
+            <Button kind="secondary" className="w-full" busy={busy === 'google'} onClick={() => void google()}>
+              <GoogleIcon /> כניסה עם Google
+            </Button>
+          </div>
+        )}
       </div>
     </Frame>
   );

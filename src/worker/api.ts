@@ -8,6 +8,7 @@ import { deliverOutbox, mailStatus, sendTestMail } from './notify';
 import { ensureSchema } from './schema';
 import * as handovers from './handovers';
 import * as svc from './services';
+import { confirmVerification, sendVerification, verifiedBySite } from './verify';
 
 type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
 
@@ -65,6 +66,11 @@ route('GET', '/api/config', 'public', async (c) => ({
 route('GET', '/api/me', 'unverified', async (c) =>
   c.ident && !c.ident.emailVerified ? { emailVerified: false, me: null } : { emailVerified: true, me: await svc.toMe(c.db, c.user) },
 );
+route('POST', '/api/verify-email/send', 'unverified', async (c) => {
+  const { auto } = await c.body<{ auto?: unknown }>();
+  return sendVerification(c.db, c.env, c.mailer, c.ident!, { auto: auto === true, origin: new URL(c.req.url).origin }, c.now);
+});
+route('POST', '/api/verify-email/confirm', 'public', async (c) => confirmVerification(c.db, (await c.body<{ token?: unknown }>()).token, c.now));
 route('GET', '/api/lists', 'identity', async (c) => svc.getLists(c.db));
 route('POST', '/api/register', 'identity', async (c) => {
   await svc.register(c.db, c.user, await c.body<RegisterInput>(), c.now);
@@ -288,8 +294,10 @@ export async function handleApi(req: Request, env: Env, opts: ApiOptions = {}): 
     };
 
     if (r.level !== 'public') {
-      const ident = await identify(req, env);
+      let ident = await identify(req, env);
       if (!ident) throw new HttpError(401, 'צריך להתחבר');
+      // An address confirmed through the site's own link counts as verified, like one Firebase verified.
+      if (!ident.emailVerified && (await verifiedBySite(env.DB, ident))) ident = { ...ident, emailVerified: true };
       ctx.ident = ident;
       if (!ident.emailVerified) {
         if (r.level !== 'unverified') throw new HttpError(403, 'צריך לאמת את כתובת המייל');

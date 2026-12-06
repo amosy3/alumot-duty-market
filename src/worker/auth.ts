@@ -23,7 +23,7 @@ export function devAuthEnabled(req: Request, env: Env): boolean {
 export async function identify(req: Request, env: Env): Promise<Identity | null> {
   if (devAuthEnabled(req, env)) {
     const email = req.headers.get('x-dev-email')?.trim().toLowerCase();
-    if (email) return { uid: `dev:${email}`, email, emailVerified: true, name: null };
+    if (email) return { uid: `dev:${email}`, email, emailVerified: req.headers.get('x-dev-unverified') !== '1', name: null };
   }
 
   const header = req.headers.get('authorization') ?? '';

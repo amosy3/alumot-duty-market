@@ -400,11 +400,13 @@ function swapContent(kind: SwapKind, h: SwapFacts, siteUrl: string, r: Recipient
 
 // ---------------------------------------------------------------- content
 
-interface Content {
+export interface Content {
   subject: string;
   /** Paragraphs; each is one or more lines. */
   paragraphs: string[][];
   link: { label: string; url: string } | null;
+  /** Lines under the message; the notices' footer when absent. */
+  footer?: string[];
 }
 
 const when = new Intl.DateTimeFormat('he-IL', {
@@ -508,8 +510,8 @@ const footer = (s: MailSettings) => [
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function render(s: MailSettings, c: Content, now: string, to: { email: string; name: string }): string {
-  const foot = footer(s);
+export function render(s: MailSettings, c: Content, now: string, to: { email: string; name: string }): string {
+  const foot = c.footer ?? footer(s);
   const text = [
     ...c.paragraphs.map((p) => p.join('\n')),
     ...(c.link ? [`${c.link.label}: ${c.link.url}`] : []),
