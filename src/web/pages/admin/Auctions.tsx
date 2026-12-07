@@ -296,7 +296,7 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
           <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
             <Badge>{a.dutyTypeName}</Badge>
             {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
-            {a.openingPrice !== null && <span>מחיר פתיחה: {fmtNum(a.openingPrice)}</span>}
+            {a.openingPrice !== null && <span>מחיר פתיחה (מקסימום): {fmtNum(a.openingPrice)}</span>}
           </div>
         </div>
         {a.status === 'open' ? (
