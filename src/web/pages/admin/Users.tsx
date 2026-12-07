@@ -62,16 +62,9 @@ export function AdminUsers({ me }: { me: Me }) {
               <PendingCard
                 key={u.id}
                 u={u}
-                types={lists.dutyTypes.filter((d) => d.active)}
+                lists={lists}
                 busy={busy}
-                onApprove={(ex, note) =>
-                  void post(
-                    `approve-${u.id}`,
-                    `/api/admin/users/${u.id}/approve`,
-                    { exemptionDutyTypeIds: ex, exemptionNote: note },
-                    `${u.fullName} אושר וקיבל 100 שיבולים`,
-                  )
-                }
+                onApprove={(v) => void post(`approve-${u.id}`, `/api/admin/users/${u.id}/approve`, v, `${v.fullName} אושר וקיבל 100 שיבולים`)}
                 onReject={() => confirm(`לדחות את ${u.fullName}?`) && void post(`reject-${u.id}`, `/api/admin/users/${u.id}/reject`, {}, 'הבקשה נדחתה')}
               />
             ))}
@@ -171,21 +164,103 @@ export function AdminUsers({ me }: { me: Me }) {
   );
 }
 
+/** Everything staff can set about a person: details and exemptions. */
+interface UserValues {
+  fullName: string;
+  branch: string;
+  rank: string;
+  serviceStatus: string;
+  exemptionNote: string;
+  exemptionDutyTypeIds: number[];
+}
+
+const valuesOf = (u: AdminUser, approvedOnly: boolean): UserValues => ({
+  fullName: u.fullName,
+  branch: u.branch ?? '',
+  rank: u.rank ?? '',
+  serviceStatus: u.serviceStatus ?? '',
+  exemptionNote: u.exemptionNote,
+  exemptionDutyTypeIds: u.exemptions.filter((e) => !approvedOnly || e.status === 'approved').map((e) => e.dutyTypeId),
+});
+
+function UserFields({
+  v,
+  onChange,
+  lists,
+  types,
+  noteLabel,
+  noteHint,
+  typesHint,
+  highlight,
+}: {
+  v: UserValues;
+  onChange: (v: UserValues) => void;
+  lists: Lists;
+  types: { id: number; name: string }[];
+  noteLabel: string;
+  noteHint?: string;
+  typesHint: string;
+  /** The person wrote exemptions: the exemption part stands out, so it gets read before approving. */
+  highlight?: boolean;
+}) {
+  const set = (patch: Partial<UserValues>) => onChange({ ...v, ...patch });
+  const opts = (items: { value: string }[]) => items.map((i) => ({ value: i.value, label: i.value }));
+  const ex = v.exemptionDutyTypeIds;
+  return (
+    <>
+      <Field label="שם מלא">
+        <Input value={v.fullName} maxLength={80} onChange={(e) => set({ fullName: e.target.value })} />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="ענף">
+          <Select options={opts(lists.branches)} value={v.branch} onChange={(e) => set({ branch: e.target.value })} />
+        </Field>
+        <Field label="דרגה">
+          <Select options={opts(lists.ranks)} value={v.rank} onChange={(e) => set({ rank: e.target.value })} />
+        </Field>
+        <Field label="סטטוס שירות">
+          <Select options={opts(lists.statuses)} value={v.serviceStatus} onChange={(e) => set({ serviceStatus: e.target.value })} />
+        </Field>
+      </div>
+      <div className={highlight ? 'space-y-3 rounded-xl bg-amber-50 p-3' : 'space-y-3'}>
+        <Field label={noteLabel} hint={noteHint}>
+          <TextArea value={v.exemptionNote} maxLength={500} rows={2} onChange={(e) => set({ exemptionNote: e.target.value })} />
+        </Field>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-gray-700">סוגי תורנויות שהוא פטור מהם</p>
+          <div className="flex flex-wrap gap-2">
+            {types.map((d) => (
+              <Chip
+                key={d.id}
+                selected={ex.includes(d.id)}
+                onClick={() => set({ exemptionDutyTypeIds: ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id] })}
+              >
+                {d.name}
+              </Chip>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500">{typesHint}</p>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** A request to join: every detail can be corrected before approving, in the same step. */
 function PendingCard({
   u,
-  types,
+  lists,
   busy,
   onApprove,
   onReject,
 }: {
   u: AdminUser;
-  types: { id: number; name: string }[];
+  lists: Lists;
   busy: string | null;
-  onApprove: (exemptions: number[], note: string) => void;
+  onApprove: (v: UserValues) => void;
   onReject: () => void;
 }) {
-  const [ex, setEx] = useState<number[]>(u.exemptions.map((e) => e.dutyTypeId));
-  const [note, setNote] = useState(u.exemptionNote);
+  const [v, setV] = useState<UserValues>(() => valuesOf(u, false));
   return (
     <Card className="space-y-3">
       <div>
@@ -193,26 +268,19 @@ function PendingCard({
         <p className="text-sm text-gray-500" dir="ltr">
           {u.email}
         </p>
-        <p className="text-sm text-gray-600">{[u.branch, u.rank, u.serviceStatus].join(' · ')}</p>
       </div>
-      <div className={`space-y-3 rounded-xl p-3 ${u.exemptionNote ? 'bg-amber-50' : 'bg-gray-50'}`}>
-        <Field label="פטורים" hint={u.exemptionNote ? 'מה שהמשתמש כתב בהרשמה. אפשר לתקן או להוסיף.' : 'המשתמש לא כתב פטורים. אפשר להוסיף כאן.'}>
-          <TextArea value={note} maxLength={500} rows={2} onChange={(e) => setNote(e.target.value)} />
-        </Field>
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-gray-700">סוגי תורנויות שהוא פטור מהם</p>
-          <div className="flex flex-wrap gap-2">
-            {types.map((d) => (
-              <Chip key={d.id} selected={ex.includes(d.id)} onClick={() => setEx(ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id])}>
-                {d.name}
-              </Chip>
-            ))}
-          </div>
-          <p className="text-xs text-gray-500">פטור כללי בלי סוג נשאר בטקסט, ומופיע ליד השם כשבוחרים משתתפים למכרז.</p>
-        </div>
-      </div>
+      <UserFields
+        v={v}
+        onChange={setV}
+        lists={lists}
+        types={lists.dutyTypes.filter((d) => d.active)}
+        noteLabel="פטורים"
+        noteHint={u.exemptionNote ? 'מה שהמשתמש כתב בהרשמה. אפשר לתקן או להוסיף.' : 'המשתמש לא כתב פטורים. אפשר להוסיף כאן.'}
+        typesHint="פטור כללי בלי סוג נשאר בטקסט, ומופיע ליד השם כשבוחרים משתתפים למכרז."
+        highlight={!!u.exemptionNote}
+      />
       <div className="flex gap-2">
-        <Button busy={busy === `approve-${u.id}`} onClick={() => onApprove(ex, note)}>
+        <Button busy={busy === `approve-${u.id}`} disabled={!v.fullName.trim()} onClick={() => onApprove(v)}>
           אישור
         </Button>
         <Button kind="danger" busy={busy === `reject-${u.id}`} onClick={onReject}>
@@ -224,52 +292,27 @@ function PendingCard({
 }
 
 function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
-  const [fullName, setFullName] = useState(u.fullName);
-  const [exemptionNote, setExemptionNote] = useState(u.exemptionNote);
-  const [branch, setBranch] = useState(u.branch ?? '');
-  const [rank, setRank] = useState(u.rank ?? '');
-  const [serviceStatus, setServiceStatus] = useState(u.serviceStatus ?? '');
-  const [ex, setEx] = useState<number[]>(u.exemptions.filter((e) => e.status === 'approved').map((e) => e.dutyTypeId));
+  const [v, setV] = useState<UserValues>(() => valuesOf(u, true));
   const { busy, run } = useAction();
-  const opts = (items: { value: string }[]) => items.map((i) => ({ value: i.value, label: i.value }));
   return (
     <Modal title={`עריכה: ${u.fullName}`} onClose={onClose}>
       <div className="space-y-4">
-        <Field label="שם מלא">
-          <Input value={fullName} onChange={(e) => setFullName(e.target.value)} />
-        </Field>
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="ענף">
-            <Select options={opts(lists.branches)} value={branch} onChange={(e) => setBranch(e.target.value)} />
-          </Field>
-          <Field label="דרגה">
-            <Select options={opts(lists.ranks)} value={rank} onChange={(e) => setRank(e.target.value)} />
-          </Field>
-          <Field label="סטטוס שירות">
-            <Select options={opts(lists.statuses)} value={serviceStatus} onChange={(e) => setServiceStatus(e.target.value)} />
-          </Field>
-        </div>
-        <Field label="פטורים, כפי שנכתבו">
-          <TextArea value={exemptionNote} maxLength={500} onChange={(e) => setExemptionNote(e.target.value)} />
-        </Field>
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-gray-700">סוגי תורנויות שהוא פטור מהם</p>
-          <div className="flex flex-wrap gap-2">
-            {lists.dutyTypes.map((d) => (
-              <Chip key={d.id} selected={ex.includes(d.id)} onClick={() => setEx(ex.includes(d.id) ? ex.filter((x) => x !== d.id) : [...ex, d.id])}>
-                {d.name}
-              </Chip>
-            ))}
-          </div>
-          <p className="text-xs text-gray-500">שינוי כאן משפיע על מכרזים חדשים בלבד.</p>
-        </div>
+        <UserFields
+          v={v}
+          onChange={setV}
+          lists={lists}
+          types={lists.dutyTypes}
+          noteLabel="פטורים, כפי שנכתבו"
+          typesHint="שינוי כאן משפיע על מכרזים חדשים בלבד."
+        />
         <Button
           busy={busy === 'save'}
+          disabled={!v.fullName.trim()}
           onClick={() =>
             void run(
               'save',
               async () => {
-                await api('PATCH', `/api/admin/users/${u.id}`, { fullName, branch, rank, serviceStatus, exemptionNote, exemptionDutyTypeIds: ex });
+                await api('PATCH', `/api/admin/users/${u.id}`, v);
                 await onSaved();
                 onClose();
               },

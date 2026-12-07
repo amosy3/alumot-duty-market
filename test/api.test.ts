@@ -122,6 +122,37 @@ describe('registration and approval', () => {
     expect((await call<{ me: Me }>(users[0], 'GET', '/api/me')).data.me.exemptionNote).toBe('פטור משמירות');
     await call(ADMIN, 'PATCH', `/api/admin/users/${ids[users[0]]}`, { exemptionNote: '' });
   });
+
+  it('staff correct any detail while approving, in the same step', async () => {
+    const LATE = 'late@test.com';
+    await registerAs(LATE, 'עמית  לביא ');
+    const fixed = {
+      fullName: 'עמית לביא',
+      branch: lists.branches[1].value,
+      rank: lists.ranks[0].value,
+      serviceStatus: lists.statuses[1].value,
+      exemptionNote: 'פטור משמירות לילה',
+      exemptionDutyTypeIds: [lists.dutyTypes[2].id],
+    };
+    // A value that is not on the lists stops the approval as a whole.
+    const bad = await call(ADMIN, 'POST', `/api/admin/users/${ids[LATE]}/approve`, { ...fixed, branch: 'אין כזה' });
+    expect(bad.status).toBe(400);
+    expect((await call<{ me: Me }>(LATE, 'GET', '/api/me')).data.me.status).toBe('pending');
+
+    expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[LATE]}/approve`, fixed)).status).toBe(200);
+    const me = (await call<{ me: Me }>(LATE, 'GET', '/api/me')).data.me;
+    expect(me).toMatchObject({
+      status: 'active',
+      fullName: 'עמית לביא',
+      branch: fixed.branch,
+      rank: fixed.rank,
+      serviceStatus: fixed.serviceStatus,
+      exemptionNote: 'פטור משמירות לילה',
+      balance: 100,
+    });
+    expect(me.exemptions).toEqual([{ dutyTypeId: lists.dutyTypes[2].id, status: 'approved' }]);
+    expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[LATE]}/leave`)).status).toBe(200); // out of the way of later tests
+  });
 });
 
 describe('roles', () => {

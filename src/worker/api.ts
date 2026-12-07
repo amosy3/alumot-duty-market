@@ -135,8 +135,7 @@ route('POST', '/api/handovers/:id/cancel', 'active', async (c) => {
 
 route('GET', '/api/admin/users', 'staff', async (c) => svc.adminUsers(c.db));
 route('POST', '/api/admin/users/:id/approve', 'staff', async (c) => {
-  const { exemptionDutyTypeIds, exemptionNote } = await c.body<{ exemptionDutyTypeIds: unknown; exemptionNote?: unknown }>();
-  await svc.approveUser(c.db, intParam(c), exemptionDutyTypeIds, c.now, exemptionNote);
+  await svc.approveUser(c.db, intParam(c), await c.body<svc.UserDetailsInput>(), c.now);
   return ok;
 });
 route('POST', '/api/admin/users/:id/reject', 'staff', async (c) => {

@@ -932,16 +932,40 @@ export async function getUser(db: D1Database, id: number): Promise<UserRow> {
 }
 
 /** Approval activates the user, sets the approved exemptions and grants 100 shibolim, once. */
-export async function approveUser(db: D1Database, userId: number, exemptionIds: unknown, now: string, exemptionNote?: unknown): Promise<void> {
+/** What staff may change about someone: their details and exemptions. A field left out keeps its value. */
+export interface UserDetailsInput {
+  fullName?: unknown;
+  branch?: unknown;
+  rank?: unknown;
+  serviceStatus?: unknown;
+  exemptionNote?: unknown;
+  exemptionDutyTypeIds?: unknown;
+}
+
+async function detailsFrom(db: D1Database, u: UserRow, input: UserDetailsInput) {
+  const fullName = input.fullName === undefined ? u.full_name : cleanText(input.fullName, 'שם מלא', 80);
+  const exemptionNote = input.exemptionNote === undefined ? u.exemption_note : cleanText(input.exemptionNote, 'פטורים', 500, false);
+  const details = await validateDetails(db, {
+    branch: input.branch ?? u.branch,
+    rank: input.rank ?? u.rank,
+    serviceStatus: input.serviceStatus ?? u.service_status,
+  });
+  return { fullName, exemptionNote, ...details };
+}
+
+/** Approval, with whatever the approver corrected: name, branch, rank, service status, exemptions. One step. */
+export async function approveUser(db: D1Database, userId: number, input: UserDetailsInput, now: string): Promise<void> {
   const u = await getUser(db, userId);
   if (u.status !== 'pending') throw conflict('המשתמש לא ממתין לאישור');
-  const ids = idList(exemptionIds);
-  // The approver may correct or add to what the person wrote.
-  const note = exemptionNote === undefined ? u.exemption_note : cleanText(exemptionNote, 'פטורים', 500, false);
+  const ids = idList(input.exemptionDutyTypeIds);
+  const d = await detailsFrom(db, u, input);
   await db.batch([
     db
-      .prepare(`UPDATE users SET status = 'active', approved_at = ?, exemption_note = ? WHERE id = ? AND status = 'pending'`)
-      .bind(now, note, userId),
+      .prepare(
+        `UPDATE users SET status = 'active', approved_at = ?, full_name = ?, branch = ?, rank = ?, service_status = ?, exemption_note = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .bind(now, d.fullName, d.branch, d.rank, d.serviceStatus, d.exemptionNote, userId),
     db
       .prepare(
         `INSERT INTO ledger (user_id, amount_cents, kind, note, created_at)
@@ -962,30 +986,13 @@ export async function rejectUser(db: D1Database, userId: number): Promise<void> 
   if (changed !== 1) throw conflict('המשתמש לא ממתין לאישור');
 }
 
-export async function updateUser(
-  db: D1Database,
-  userId: number,
-  input: {
-    fullName?: unknown;
-    branch?: unknown;
-    rank?: unknown;
-    serviceStatus?: unknown;
-    exemptionNote?: unknown;
-    exemptionDutyTypeIds?: unknown;
-  },
-): Promise<void> {
+export async function updateUser(db: D1Database, userId: number, input: UserDetailsInput): Promise<void> {
   const u = await getUser(db, userId);
-  const fullName = input.fullName === undefined ? u.full_name : cleanText(input.fullName, 'שם מלא', 80);
-  const exemptionNote = input.exemptionNote === undefined ? u.exemption_note : cleanText(input.exemptionNote, 'פטורים', 500, false);
-  const details = await validateDetails(db, {
-    branch: input.branch ?? u.branch,
-    rank: input.rank ?? u.rank,
-    serviceStatus: input.serviceStatus ?? u.service_status,
-  });
+  const d = await detailsFrom(db, u, input);
   const stmts = [
     db
       .prepare(`UPDATE users SET full_name = ?, branch = ?, rank = ?, service_status = ?, exemption_note = ? WHERE id = ?`)
-      .bind(fullName, details.branch, details.rank, details.serviceStatus, exemptionNote, userId),
+      .bind(d.fullName, d.branch, d.rank, d.serviceStatus, d.exemptionNote, userId),
   ];
   if (input.exemptionDutyTypeIds !== undefined) {
     const ids = idList(input.exemptionDutyTypeIds);
