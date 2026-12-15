@@ -3,6 +3,7 @@ import type { Me } from '../shared/types';
 import { api, ApiError } from './api';
 import { authClient, initAuth, type AuthUser } from './auth';
 import { fmtNum, ROLE_LABEL } from './format';
+import { CheckPage, isCheckPage } from './pages/Check';
 import { Dashboard } from './pages/Dashboard';
 import { EmailAction } from './pages/EmailAction';
 import { History } from './pages/History';
@@ -14,14 +15,11 @@ import { AdminAuctions } from './pages/admin/Auctions';
 import { AdminAnalytics } from './pages/admin/Analytics';
 import { AdminSettings } from './pages/admin/Settings';
 import { AdminUsers } from './pages/admin/Users';
+import { reportFailure } from './report';
 import { Button, ErrorBox, Loading, ToastProvider } from './ui';
 
 export function App() {
-  return (
-    <ToastProvider>
-      <Root />
-    </ToastProvider>
-  );
+  return <ToastProvider>{isCheckPage() ? <CheckPage /> : <Root />}</ToastProvider>;
 }
 
 function useHashRoute(): string {
@@ -55,7 +53,10 @@ function Root() {
           setVerified(undefined);
         });
       })
-      .catch((e) => setBootError(e instanceof Error ? e.message : 'שגיאה בטעינה'));
+      .catch((e) => {
+        setBootError(e instanceof Error ? e.message : 'שגיאה בטעינה');
+        reportFailure('boot', e);
+      });
     return () => unsub();
   }, []);
 
@@ -67,6 +68,7 @@ function Root() {
       setMe(r.me);
     } catch (e) {
       setMeError(e instanceof ApiError ? e.message : 'השרת לא זמין');
+      reportFailure('me', e);
     }
   }, []);
 
@@ -89,6 +91,9 @@ function Root() {
     return (
       <Centered>
         <ErrorBox error={bootError} />
+        <a href="/check" className="text-center text-sm text-emerald-700 underline">
+          בדיקת חיבור
+        </a>
       </Centered>
     );
   // Links from the account emails (verify address, reset password) open on /auth/action.
@@ -102,6 +107,9 @@ function Root() {
         <Button kind="secondary" onClick={() => void refreshMe()}>
           נסה שוב
         </Button>
+        <a href="/check" className="text-center text-sm text-emerald-700 underline">
+          בדיקת חיבור
+        </a>
       </Centered>
     );
   if (verified === undefined) return <Loading />;

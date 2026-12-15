@@ -10,6 +10,7 @@ import * as handovers from './handovers';
 import * as svc from './services';
 import { confirmVerification, pendingVerifications, sendVerification, verifiedBySite, verifyManually } from './verify';
 import { lastHealth, liveDeps, PUBLIC_MAX_AGE_MS, runHealth } from './health';
+import { addReport, publicReports, staffReports } from './reports';
 
 type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
 
@@ -61,7 +62,14 @@ route('GET', '/api/config', 'public', async (c) => ({
   devAuth: devAuthEnabled(c.req, c.env),
   /** The address notices come from, so people can add it to their contacts. */
   mailFrom: mailSettings(c.env)?.user ?? null,
+  /** For the connection check: how far the computer's clock is off. */
+  serverTime: c.now,
 }));
+
+// What browsers report (errors, the connection check). Sent before or after signing in; read in full by staff, and
+// without who sent it by anyone.
+route('POST', '/api/report', 'public', async (c) => addReport(c.db, c.env, c.req, await c.body<Record<string, unknown>>(), c.now));
+route('GET', '/api/reports/recent', 'public', async (c) => publicReports(c.db));
 
 // The site's check of its own settings: public, so it can be read from anywhere, and run again at most every 10 minutes.
 route('GET', '/api/health', 'public', async (c) => {
@@ -248,6 +256,7 @@ route(
 
 route('GET', '/api/admin/mail', 'staff', async (c) => mailStatus(c.db, c.env, c.now));
 route('GET', '/api/admin/health', 'staff', async (c) => lastHealth(c.db));
+route('GET', '/api/admin/reports', 'staff', async (c) => staffReports(c.db));
 route('POST', '/api/admin/health', 'staff', async (c) => runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now, { probe: true }));
 route('GET', '/api/admin/verifications', 'staff', async (c) => pendingVerifications(c.db, c.now));
 route('POST', '/api/admin/verifications/:uid/verify', 'staff', async (c) => {

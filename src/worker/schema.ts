@@ -262,7 +262,28 @@ const V9: string[] = [
   `ALTER TABLE auction_pool ADD COLUMN exempt_ok INTEGER NOT NULL DEFAULT 0`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
+// v10: what browsers report: errors the app ran into, and the connection check (/check), so a problem someone
+// has on their own computer can be seen without asking them what is on the screen.
+const V10: string[] = [
+  `CREATE TABLE IF NOT EXISTS client_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('error', 'check', 'note')),
+    code TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    route TEXT NOT NULL DEFAULT '',
+    browser TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    auth_uid TEXT,
+    email TEXT,
+    details TEXT NOT NULL DEFAULT '{}',
+    ip_hash TEXT NOT NULL DEFAULT ''
+  )`,
+  `CREATE INDEX IF NOT EXISTS client_reports_at ON client_reports(created_at)`,
+  `CREATE INDEX IF NOT EXISTS client_reports_ip ON client_reports(ip_hash, created_at)`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 let ready: Promise<void> | null = null;
 

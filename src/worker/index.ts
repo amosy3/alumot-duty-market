@@ -6,6 +6,7 @@ import { deliverOutbox } from './notify';
 import { ensureSchema } from './schema';
 import { expireHandovers } from './handovers';
 import { DAILY_CRON, liveDeps, markCron, runHealth } from './health';
+import { pruneReports } from './reports';
 import { closeDueAuctions } from './services';
 import { socketMailer } from './smtp-socket';
 
@@ -28,6 +29,7 @@ export default {
         await ensureSchema(env.DB);
         const now = new Date().toISOString();
         if (event.cron === DAILY_CRON) {
+          await pruneReports(env.DB, now);
           const report = await runHealth(env.DB, env, liveDeps(env, mailerFor(env)), now, { daily: true });
           console.log(`health: ${report.ok ? 'ok' : report.checks.filter((c) => c.status === 'fail').map((c) => c.id).join(', ')}`);
           return;

@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { authClient, authErrorMessage, mailFrom, type AuthUser } from '../auth';
 import { Button, Card, ErrorBox, Field, Input } from '../ui';
+import { reportFailure } from '../report';
 import { useLatestVersion } from '../version';
 
-export function Frame({ children }: { children: React.ReactNode }) {
+export function Frame({ children, help }: { children: React.ReactNode; help?: boolean }) {
   return (
     <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-6 px-4 py-10">
       <div className="text-center">
@@ -13,6 +14,14 @@ export function Frame({ children }: { children: React.ReactNode }) {
         <p className="text-sm text-gray-500">אלומות</p>
       </div>
       <Card>{children}</Card>
+      {help && (
+        <p className="text-center text-sm text-gray-500">
+          יש בעיה בכניסה?{' '}
+          <a href="/check" className="text-emerald-700 underline">
+            בדיקת חיבור
+          </a>
+        </p>
+      )}
     </div>
   );
 }
@@ -42,6 +51,7 @@ function LoginForm() {
       await fn();
     } catch (e) {
       setError(authErrorMessage(e));
+      reportFailure(key, e);
     } finally {
       setBusy(null);
     }
@@ -58,7 +68,7 @@ function LoginForm() {
   };
 
   return (
-    <Frame>
+    <Frame help>
       <div className="space-y-4">
         {mode !== 'reset' && (
           <>
@@ -159,6 +169,7 @@ function VerifyEmail({ email, check }: { email: string; check: () => Promise<boo
         } else setVia('firebase');
       } catch (e) {
         setError(e instanceof ApiError ? e.message : authErrorMessage(e));
+        reportFailure(auto ? 'verify-auto-send' : 'verify-send', e);
       } finally {
         setBusy(null);
       }
@@ -195,6 +206,7 @@ function VerifyEmail({ email, check }: { email: string; check: () => Promise<boo
       if (!(await check())) setError('הכתובת עדיין לא אומתה. פתח את הקישור במייל ונסה שוב.');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : authErrorMessage(e));
+      reportFailure('verify-check', e);
     } finally {
       setBusy(null);
     }
@@ -209,13 +221,14 @@ function VerifyEmail({ email, check }: { email: string; check: () => Promise<boo
       if (!(await check())) setError('הכניסה עם Google הצליחה, אבל הכתובת עדיין לא מאושרת. נסה ללחוץ "אימתתי".');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : authErrorMessage(e));
+      reportFailure('verify-google', e);
     } finally {
       setBusy(null);
     }
   };
 
   return (
-    <Frame>
+    <Frame help>
       <div className="space-y-4">
         <h2 className="text-lg font-semibold">צריך לאמת את כתובת המייל</h2>
         <p className="text-sm text-gray-600">
@@ -266,7 +279,7 @@ function VerifyEmail({ email, check }: { email: string; check: () => Promise<boo
 function DevLogin() {
   const [email, setEmail] = useState('');
   return (
-    <Frame>
+    <Frame help>
       <form
         className="space-y-3"
         onSubmit={(e) => {

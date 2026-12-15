@@ -37,6 +37,8 @@ export interface AuthClient {
   /** This browser created the account a moment ago (Firebase sends nothing by itself). */
   justSignedUp?(): boolean;
   reload?(): Promise<AuthUser | null>;
+  /** For the connection check: who is signed in on this browser, and how. */
+  diagnose(): Promise<{ signedIn: boolean; email: string | null; emailVerified: boolean | null; providers: string[] }>;
   /** The links in Firebase's emails, handled on our own page (/auth/action). */
   emailActions?: EmailActions;
   // dev only
@@ -52,13 +54,17 @@ export interface EmailActions {
   recoverEmail(code: string): Promise<string>;
 }
 
-interface Config {
+export interface Config {
   firebase: { apiKey: string; authDomain: string; projectId: string };
   devAuth: boolean;
   mailFrom: string | null;
+  serverTime?: string;
 }
 
 let client: AuthClient | null = null;
+let loaded: Config | null = null;
+/** The site's public settings, once loaded (the connection check uses them). */
+export const siteConfig = () => loaded;
 let senderAddress: string | null = null;
 /** The address email notices come from, when email is set up. */
 export const mailFrom = () => senderAddress;
@@ -67,13 +73,23 @@ export const authClient = () => {
   return client;
 };
 
-export async function initAuth(): Promise<AuthClient> {
-  const res = await fetch('/api/config');
-  if (!res.ok) throw new Error('השרת לא זמין');
-  const config = (await res.json()) as Config;
-  senderAddress = config.mailFrom ?? null;
-  client = config.devAuth ? devClient() : firebaseClient(config);
-  return client;
+let starting: Promise<AuthClient> | null = null;
+
+/** Starts sign-in once (the app and the connection check share it); a failed start can be tried again. */
+export function initAuth(): Promise<AuthClient> {
+  starting ??= (async () => {
+    const res = await fetch('/api/config');
+    if (!res.ok) throw new Error('השרת לא זמין');
+    const config = (await res.json()) as Config;
+    loaded = config;
+    senderAddress = config.mailFrom ?? null;
+    client = config.devAuth ? devClient() : firebaseClient(config);
+    return client;
+  })().catch((err) => {
+    starting = null;
+    throw err;
+  });
+  return starting;
 }
 
 function firebaseClient(config: Config): AuthClient {
@@ -136,6 +152,16 @@ function firebaseClient(config: Config): AuthClient {
       await auth.currentUser?.getIdToken(true); // refresh the email_verified claim
       return toUser();
     },
+    diagnose: async () => {
+      await auth.authStateReady();
+      const u = auth.currentUser;
+      return {
+        signedIn: !!u,
+        email: u?.email ?? null,
+        emailVerified: u ? u.emailVerified : null,
+        providers: u ? u.providerData.map((p) => p.providerId) : [],
+      };
+    },
     emailActions: {
       verifyEmail: async (code) => {
         await applyActionCode(auth, code);
@@ -187,6 +213,10 @@ function devClient(): AuthClient {
       localStorage.setItem(KEY, email.trim().toLowerCase());
       emit();
     },
+    diagnose: async () => {
+      const u = current();
+      return { signedIn: !!u, email: u?.email ?? null, emailVerified: u ? localStorage.getItem('dev-unverified') !== '1' : null, providers: u ? ['dev'] : [] };
+    },
   };
 }
 
@@ -207,6 +237,9 @@ const FIREBASE_ERRORS: Record<string, string> = {
   'auth/expired-action-code': 'פג התוקף של הקישור.',
   'auth/invalid-action-code': 'הקישור לא תקין, או שכבר השתמשו בו.',
   'auth/user-disabled': 'החשבון הזה הושבת.',
+  'auth/web-storage-unsupported':
+    'הדפדפן חוסם את מה שהכניסה עם Google צריכה (עוגיות ונתונים של אתרים אחרים). אפשר להיכנס עם אימייל וסיסמה, או לאפשר עוגיות לאתר.',
+  'auth/internal-error': 'שגיאה בשירות הכניסה. נסה שוב, ואם זה חוזר, אפשר לפתוח את בדיקת החיבור.',
 };
 
 export function authErrorMessage(err: unknown): string {

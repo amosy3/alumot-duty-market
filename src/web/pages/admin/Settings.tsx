@@ -1,8 +1,17 @@
 import { useEffect, useState } from 'react';
-import { HEALTH_LABEL, type DutyType, type HealthReport, type ListItem, type ListKind, type Lists, type MailStatus } from '../../../shared/types';
+import {
+  HEALTH_LABEL,
+  type ClientReport,
+  type DutyType,
+  type HealthReport,
+  type ListItem,
+  type ListKind,
+  type Lists,
+  type MailStatus,
+} from '../../../shared/types';
 import { api } from '../../api';
 import { fmtDateTime } from '../../format';
-import { Button, Card, ErrorBox, Input, Loading, PageTitle, Section, Switch, useAction } from '../../ui';
+import { Badge, Button, Card, ErrorBox, Input, Loading, PageTitle, Section, Switch, useAction, useToast } from '../../ui';
 
 export function AdminSettings() {
   const [lists, setLists] = useState<Lists | null>(null);
@@ -35,7 +44,88 @@ export function AdminSettings() {
       </Section>
       <MailSection />
       <HealthSection />
+      <ReportsSection />
     </div>
+  );
+}
+
+const REPORT_KIND: Record<ClientReport['kind'], { label: string; tone: 'blue' | 'red' | 'gray' }> = {
+  check: { label: 'בדיקת חיבור', tone: 'blue' },
+  error: { label: 'תקלה', tone: 'red' },
+  note: { label: 'הערה', tone: 'gray' },
+};
+
+/** What browsers reported: the connection check people run, errors the app ran into, and their notes. */
+function ReportsSection() {
+  const [rows, setRows] = useState<ClientReport[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
+  const load = () =>
+    api<ClientReport[]>('GET', '/api/admin/reports')
+      .then(setRows)
+      .catch((e) => setError(e.message));
+  useEffect(() => void load(), []);
+  const link = `${window.location.origin}/check`;
+  const failed = (r: ClientReport) =>
+    ((r.details.results as { id: string; title?: string; ok: boolean; note: string }[] | undefined) ?? [])
+      .filter((x) => !x.ok)
+      .map((x) => (x.title ? `${x.title}: ${x.note}` : x.note));
+
+  return (
+    <Section
+      title="דיווחים מדפדפנים"
+      action={
+        <Button size="sm" kind="ghost" onClick={() => void load()}>
+          רענון
+        </Button>
+      }
+    >
+      <Card className="space-y-3 text-sm">
+        <p className="text-gray-600">
+          כשמשתמש כותב שהאתר לא עובד לו, אפשר לשלוח לו את הקישור לבדיקת החיבור. הבדיקה רצה בדפדפן שלו, אומרת לו מה כנראה הבעיה, והתוצאות מופיעות כאן.
+          תקלות שהאתר נתקל בהן בדפדפנים מופיעות כאן מעצמן.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span dir="ltr" className="rounded-lg bg-gray-50 px-2 py-1 font-mono text-xs">
+            {link}
+          </span>
+          <Button size="sm" kind="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => toast('הקישור הועתק'))}>
+            העתקת הקישור
+          </Button>
+        </div>
+        {error && <ErrorBox error={error} />}
+        {rows === null && !error && <Loading />}
+        {rows?.length === 0 && <p className="text-gray-500">אין דיווחים.</p>}
+        {rows && rows.length > 0 && (
+          <ul className="divide-y divide-gray-100">
+            {rows.map((r) => (
+              <li key={r.id} className="space-y-1 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={REPORT_KIND[r.kind].tone}>{REPORT_KIND[r.kind].label}</Badge>
+                  <span className="text-xs text-gray-400">
+                    {fmtDateTime(r.at)} · דוח {r.id} · {r.browser}
+                  </span>
+                  <span dir="ltr" className="text-xs text-gray-600">
+                    {r.email ?? 'לא מחובר'}
+                  </span>
+                </div>
+                <p className={r.kind === 'error' ? 'text-red-700' : 'text-gray-800'}>
+                  {r.message}
+                  {r.kind === 'error' && r.code && <span className="text-xs text-gray-400"> ({r.code})</span>}
+                </p>
+                {r.kind === 'check' && failed(r).length > 0 && <p className="text-xs text-red-700">{failed(r).join(' · ')}</p>}
+                <details>
+                  <summary className="cursor-pointer text-xs text-gray-400">פרטים</summary>
+                  <pre dir="ltr" className="mt-1 max-h-60 overflow-auto rounded-lg bg-gray-50 p-2 text-start text-[11px] leading-snug">
+                    {JSON.stringify({ route: r.route, code: r.code, ...r.details }, null, 2)}
+                  </pre>
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </Section>
   );
 }
 

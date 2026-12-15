@@ -9,6 +9,43 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      // Until the app starts: if it fails to load or start, tell staff, and show a way out instead of a blank page.
+      (function () {
+        var sent = 0;
+        function send(code, message, details) {
+          if (window.__reporting || sent++ >= 3) return;
+          try {
+            fetch('/api/report', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ kind: 'error', code: code, message: String(message || '').slice(0, 500), route: location.pathname + location.hash, details: details || {} }),
+              keepalive: true,
+            }).catch(function () {});
+          } catch (e) {}
+        }
+        window.addEventListener(
+          'error',
+          function (e) {
+            var t = e.target;
+            if (t && t !== window && (t.src || t.href)) send('load-failed', 'לא נטען: ' + (t.src || t.href), {});
+            else send('early-js', e.message, { source: e.filename + ':' + e.lineno });
+          },
+          true,
+        );
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (!root || root.children.length) return;
+          send('blank-page', 'העמוד נשאר ריק אחרי 20 שניות', { online: navigator.onLine });
+          root.innerHTML =
+            '<div style="max-width:28rem;margin:4rem auto;padding:0 1rem;text-align:center;font-family:Arial,sans-serif">' +
+            '<h1 style="font-size:1.25rem">האתר לא נטען</h1>' +
+            '<p style="color:#4b5563">התקלה נשלחה למנהל האתר. אפשר לנסות לטעון מחדש, או מרשת אחרת, למשל מהטלפון עם חבילת גלישה.</p>' +
+            '<button onclick="location.reload()" style="background:#059669;color:#fff;border:0;border-radius:.75rem;padding:.5rem 1rem;font-size:1rem">טעינה מחדש</button>' +
+            '</div>';
+        }, 20000);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

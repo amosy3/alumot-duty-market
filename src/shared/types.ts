@@ -290,3 +290,27 @@ export interface Analytics {
 export interface ApiError {
   error: string;
 }
+
+/** One line of the connection check, as the browser saw it. */
+export interface CheckItem {
+  id: string;
+  ok: boolean;
+  /** What was found, in Hebrew. */
+  note: string;
+}
+
+/** What a browser reported: an error the app ran into, the connection check, or a note the person added. */
+export interface ClientReport {
+  id: number;
+  at: string;
+  kind: 'error' | 'check' | 'note';
+  code: string;
+  message: string;
+  route: string;
+  /** Browser and system, short: "Chrome 131 · Windows". */
+  browser: string;
+  /** Staff view only: who was signed in, if anyone. */
+  email?: string | null;
+  signedIn: boolean;
+  details: Record<string, unknown>;
+}
