@@ -41,6 +41,56 @@ export function AdminUsers({ me }: { me: Me }) {
       msg,
     );
 
+  const roleOf = (u: AdminUser) =>
+    isAdmin && u.status === 'active' ? (
+      <Select
+        value={u.role}
+        options={(Object.keys(ROLE_LABEL) as Role[]).map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
+        onChange={(e) => void post(`role-${u.id}`, `/api/admin/users/${u.id}/role`, { role: e.target.value }, 'ההרשאה עודכנה')}
+        className="min-w-40"
+      />
+    ) : (
+      ROLE_LABEL[u.role]
+    );
+  const exemptionsOf = (u: AdminUser, narrow: boolean) => (
+    <>
+      <div className={`flex flex-wrap gap-1 ${narrow ? 'max-w-44' : ''}`}>
+        {u.exemptions.map((e) => (
+          <Badge key={e.dutyTypeId} tone={e.status === 'approved' ? 'gray' : 'amber'}>
+            {typeName(e.dutyTypeId)}
+          </Badge>
+        ))}
+      </div>
+      {u.exemptionNote && (
+        <p className={`mt-1 text-xs text-gray-500 ${narrow ? 'line-clamp-2 max-w-44' : ''}`} title={u.exemptionNote}>
+          {u.exemptionNote}
+        </p>
+      )}
+    </>
+  );
+  const actionsOf = (u: AdminUser, prominent = false) =>
+    u.status === 'active' && (
+      <div className="flex flex-wrap gap-0.5">
+        <Button kind={prominent ? 'secondary' : 'ghost'} size="sm" onClick={() => setEditing(u)}>
+          עריכה
+        </Button>
+        <Button kind="ghost" size="sm" onClick={() => setAdjusting(u)}>
+          תיקון יתרה
+        </Button>
+        <Button
+          kind="ghost"
+          size="sm"
+          className="text-red-600"
+          onClick={() =>
+            confirm(`לסמן את ${u.fullName} כעוזב? היתרה (${fmtNum(u.balance)}) תחזור לבנק והוא יוסר ממכרזים פתוחים.`) &&
+            void post(`leave-${u.id}`, `/api/admin/users/${u.id}/leave`, {}, 'סומן כעוזב')
+          }
+        >
+          עזיבה
+        </Button>
+      </div>
+    );
+
   return (
     <div className="space-y-8">
       <PageTitle
@@ -75,7 +125,34 @@ export function AdminUsers({ me }: { me: Me }) {
       <AwaitingEmail />
 
       <Section title="כל המשתמשים" action={<Input placeholder="חיפוש" className="max-w-48" value={filter} onChange={(e) => setFilter(e.target.value)} />}>
-        <Card className="overflow-x-auto p-0 sm:p-0">
+        <div className="space-y-3 lg:hidden">
+          {others.map((u) => (
+            <Card key={u.id} className={`space-y-2 ${u.status !== 'active' ? 'text-gray-400' : ''}`}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-medium">{u.fullName}</p>
+                  <p className="truncate text-xs text-gray-400" dir="ltr">
+                    {u.email}
+                  </p>
+                </div>
+                <div className="shrink-0 text-end">
+                  <p className={`font-semibold ${u.bankruptSince ? 'text-red-600' : ''}`}>{fmtNum(u.balance)} שיבולים</p>
+                  <p className="text-xs text-gray-400">{u.duties} תורנויות</p>
+                </div>
+              </div>
+              <p className="text-sm text-gray-600">{[u.branch, u.rank, u.serviceStatus].filter(Boolean).join(' · ')}</p>
+              {(u.exemptions.length > 0 || u.exemptionNote) && <div>{exemptionsOf(u, false)}</div>}
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {u.status !== 'active' && <Badge>{STATUS_LABEL[u.status]}</Badge>}
+                <span className="text-gray-500">הרשאה:</span>
+                {roleOf(u)}
+              </div>
+              {actionsOf(u, true)}
+            </Card>
+          ))}
+          {others.length === 0 && <Empty>לא נמצאו משתמשים.</Empty>}
+        </div>
+        <Card className="hidden overflow-x-auto p-0 sm:p-0 lg:block">
           <table className="w-full min-w-[860px] text-sm">
             <thead className="bg-gray-50 text-gray-500">
               <tr>
@@ -99,63 +176,17 @@ export function AdminUsers({ me }: { me: Me }) {
                   <td className="px-2 py-2">{u.branch}</td>
                   <td className="px-2 py-2">{u.rank}</td>
                   <td className="px-2 py-2">{u.serviceStatus}</td>
-                  <td className="px-2 py-2">
-                    <div className="flex max-w-44 flex-wrap gap-1">
-                      {u.exemptions.map((e) => (
-                        <Badge key={e.dutyTypeId} tone={e.status === 'approved' ? 'gray' : 'amber'}>
-                          {typeName(e.dutyTypeId)}
-                        </Badge>
-                      ))}
-                    </div>
-                    {u.exemptionNote && (
-                      <p className="mt-1 line-clamp-2 max-w-44 text-xs text-gray-500" title={u.exemptionNote}>
-                        {u.exemptionNote}
-                      </p>
-                    )}
-                  </td>
+                  <td className="px-2 py-2">{exemptionsOf(u, true)}</td>
                   <td className={`px-2 py-2 font-semibold ${u.bankruptSince ? 'text-red-600' : ''}`}>{fmtNum(u.balance)}</td>
                   <td className="px-2 py-2">{u.duties}</td>
-                  <td className="px-2 py-2">
-                    {isAdmin && u.status === 'active' ? (
-                      <Select
-                        value={u.role}
-                        options={(Object.keys(ROLE_LABEL) as Role[]).map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
-                        onChange={(e) => void post(`role-${u.id}`, `/api/admin/users/${u.id}/role`, { role: e.target.value }, 'ההרשאה עודכנה')}
-                        className="min-w-40"
-                      />
-                    ) : (
-                      ROLE_LABEL[u.role]
-                    )}
-                  </td>
-                  <td className="px-2 py-2">
-                    {u.status === 'active' && (
-                      <div className="flex gap-0.5">
-                        <Button kind="ghost" size="sm" onClick={() => setEditing(u)}>
-                          עריכה
-                        </Button>
-                        <Button kind="ghost" size="sm" onClick={() => setAdjusting(u)}>
-                          תיקון יתרה
-                        </Button>
-                        <Button
-                          kind="ghost"
-                          size="sm"
-                          className="text-red-600"
-                          onClick={() =>
-                            confirm(`לסמן את ${u.fullName} כעוזב? היתרה (${fmtNum(u.balance)}) תחזור לבנק והוא יוסר ממכרזים פתוחים.`) &&
-                            void post(`leave-${u.id}`, `/api/admin/users/${u.id}/leave`, {}, 'סומן כעוזב')
-                          }
-                        >
-                          עזיבה
-                        </Button>
-                      </div>
-                    )}
-                  </td>
+                  <td className="px-2 py-2">{roleOf(u)}</td>
+                  <td className="px-2 py-2">{actionsOf(u)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </Card>
-        {!isAdmin && <p className="text-xs text-gray-500">רק מנהל יכול לשנות הרשאות.</p>}
+        {!isAdmin && <p className="text-xs text-gray-500">רק מנהל יכול לשנות הרשאות. כל השאר, כולל שמות ופרטים, אפשר לערוך.</p>}
       </Section>
 
       {editing && <EditUser u={editing} lists={lists} onClose={() => setEditing(null)} onSaved={load} />}
