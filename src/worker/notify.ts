@@ -7,7 +7,9 @@ import type { Env } from './env';
 import { HttpError } from './env';
 import type { Mailer, MailSettings } from './mailer';
 import { mailSettings } from './mailer';
-import { composeMessage } from './mime';
+import { priceChartPng } from './chart';
+import { bytesBase64Lines, composeMessage, type InlineImage } from './mime';
+import { loadPriceHistory } from './prices';
 import type { Envelope } from './smtp';
 
 export type NoticeKind = 'open' | 'added' | 'closed' | 'cancelled' | 'void' | SwapKind;
@@ -147,7 +149,7 @@ export async function deliverOutbox(db: D1Database, env: Env, mailer: Mailer | n
       envelopes: batch.map((r) => ({
         from: settings.user,
         to: [r.email],
-        data: render(settings, loaded.contentFor(r), now, r),
+        data: render(settings, loaded.contentFor(r), now, r, loaded.inline),
       })),
     });
   }
@@ -226,7 +228,26 @@ interface AuctionFacts {
   pool_size: number;
 }
 
-type Loaded = { recipients: Recipient[]; contentFor: (r: Recipient) => Content } | { skip: string };
+type Loaded = { recipients: Recipient[]; contentFor: (r: Recipient) => Content; inline?: InlineImage[] } | { skip: string };
+
+/**
+ * The price graph for a closed auction, as a picture for its email: made once, for every recipient's copy. None when
+ * there was no bidding (a lottery, a forced allocation), and none if drawing it fails: the email goes out without it.
+ */
+async function closingChart(db: D1Database, auctionId: string): Promise<{ image: InlineImage; partial: boolean } | null> {
+  try {
+    const ph = await loadPriceHistory(db, auctionId);
+    if (!ph || ph.running || ph.history.method !== 'auction' || !ph.history.points.some((p) => p.lowest !== null)) return null;
+    const png = await priceChartPng(ph.history);
+    return {
+      image: { cid: `price-${auctionId}@alumot`, filename: 'price.png', contentType: 'image/png', base64Lines: bytesBase64Lines(png) },
+      partial: ph.history.partial,
+    };
+  } catch (err) {
+    console.error('price graph for the email failed', auctionId, err);
+    return null;
+  }
+}
 
 async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Promise<Loaded> {
   const a = await first<AuctionFacts>(
@@ -257,7 +278,17 @@ async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Prom
         row.auction_id,
       );
   if (recipients.length === 0) return { skip: 'אין למי לשלוח' };
-  return { recipients, contentFor: (r) => noticeContent(row.kind, a, siteUrl, r) };
+  const chart = row.kind === 'closed' ? await closingChart(db, row.auction_id) : null;
+  if (!chart) return { recipients, contentFor: (r) => noticeContent(row.kind, a, siteUrl, r) };
+  const caption = [
+    'ההצעה הנמוכה לאורך המכרז. הקו המקווקו הכתום הוא מחיר הפתיחה, והנקודה היא מחיר הזכייה.',
+    ...(chart.partial ? ['הגרף חלקי: חלק מהמכרז רץ לפני שהאתר שמר כל הצעה.'] : []),
+  ].join(' ');
+  return {
+    recipients,
+    contentFor: (r) => ({ ...noticeContent(row.kind, a, siteUrl, r), image: { cid: chart.image.cid, caption } }),
+    inline: [chart.image],
+  };
 }
 
 // ---------------------------------------------------------------- handover notices
@@ -407,6 +438,8 @@ export interface Content {
   link: { label: string; url: string } | null;
   /** Lines under the message; the notices' footer when absent. */
   footer?: string[];
+  /** A picture under the paragraphs, sent with the message (see InlineImage), and what it shows. */
+  image?: { cid: string; caption: string };
 }
 
 const when = new Intl.DateTimeFormat('he-IL', {
@@ -510,10 +543,12 @@ const footer = (s: MailSettings) => [
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-export function render(s: MailSettings, c: Content, now: string, to: { email: string; name: string }): string {
+export function render(s: MailSettings, c: Content, now: string, to: { email: string; name: string }, inline?: InlineImage[]): string {
   const foot = c.footer ?? footer(s);
+  const image = c.image && inline?.some((i) => i.cid === c.image!.cid) ? c.image : null;
   const text = [
     ...c.paragraphs.map((p) => p.join('\n')),
+    ...(image ? [`${image.caption} (הגרף מופיע בגרסה המעוצבת של המייל.)`] : []),
     ...(c.link ? [`${c.link.label}: ${c.link.url}`] : []),
     `—\n${foot.join('\n')}`,
   ].join('\n\n');
@@ -521,6 +556,10 @@ export function render(s: MailSettings, c: Content, now: string, to: { email: st
     '<!doctype html><html lang="he" dir="rtl"><body style="margin:0;padding:16px;background:#ffffff">',
     '<div dir="rtl" style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#111827;max-width:560px">',
     ...c.paragraphs.map((p) => `<p style="margin:0 0 14px">${p.map(esc).join('<br>')}</p>`),
+    image
+      ? `<img src="cid:${esc(image.cid)}" width="560" alt="${esc('גרף ההצעה הנמוכה לאורך המכרז')}" style="display:block;width:100%;max-width:560px;height:auto;border:1px solid #e5e7eb;border-radius:8px">` +
+        `<p style="margin:6px 0 14px;color:#6b7280;font-size:13px">${esc(image.caption)}</p>`
+      : '',
     c.link
       ? `<p style="margin:20px 0"><a href="${esc(c.link.url)}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:bold">${esc(c.link.label)}</a></p>`
       : '',
@@ -538,6 +577,7 @@ export function render(s: MailSettings, c: Content, now: string, to: { email: st
     html,
     date: new Date(now),
     messageId: `${crypto.randomUUID()}@${host}`,
+    inline: image ? inline : undefined,
   });
 }
 

@@ -161,6 +161,21 @@ describe('email notices', () => {
     expect(by[YOSSI].subject).toBe('המכרז נסגר: ניקיון המטבח');
     expect(by[YOSSI].text).toContain('הזוכה: דנה כהן, עם ההצעה הנמוכה ביותר: 4 שיבולים.');
     expect(by[YOSSI].text).toContain('שאר 3 האנשים בפוטנציאל משלמים אותו בחלקים שווים: כ-1.33 שיבולים לאחד.');
+
+    // The price over the auction, as a picture: the same one for everyone.
+    for (const who of [ADMIN, DANA, YOSSI]) {
+      const m = by[who];
+      expect(m.headers['content-type']).toMatch(/^multipart\/related;/);
+      expect(m.images).toHaveLength(1);
+      const [img] = m.images;
+      expect(img).toMatchObject({ cid: `price-${first}@alumot`, contentType: 'image/png', filename: 'price.png' });
+      expect([...img.bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+      expect(img.bytes.readUInt32BE(16)).toBe(600); // width, from IHDR
+      expect(m.html).toContain(`src="cid:price-${first}@alumot"`);
+      expect(m.html).toContain('הקו המקווקו הכתום הוא מחיר הפתיחה');
+      expect(m.text).toContain('ההצעה הנמוכה לאורך המכרז.');
+    }
+    expect(by[ADMIN].images[0].bytes.equals(by[YOSSI].images[0].bytes)).toBe(true);
   });
 
   it('voiding a result emails the pool', async () => {
@@ -196,6 +211,9 @@ describe('email notices', () => {
     expect(by[winner].text).toContain('לא הוגשו הצעות, והתורנות הוגרלה. עלית בהגרלה, במחיר הייחוס: 10 שיבולים.');
     expect(by[other].subject).toBe('המכרז נסגר: הכנת חדר');
     expect(by[other].text).toMatch(/התורנות הוגרלה במחיר הייחוס, 10 שיבולים\. הזוכה בהגרלה: (דנה כהן|יוסי לוי)\./);
+    // No bids, no graph.
+    expect(by[winner].images).toHaveLength(0);
+    expect(by[winner].headers['content-type']).toMatch(/^multipart\/alternative;/);
   });
 
   it('a bankrupt member in the pool means a forced allocation notice', async () => {
@@ -206,6 +224,7 @@ describe('email notices', () => {
     expect(sent()[YOSSI].text).toContain('התורנות שובצה לך בלי מכרז, כי היית בפשיטת רגל.');
     expect(sent()[DANA].subject).toBe('שיבוץ כפוי: שמירה');
     expect(sent()[DANA].text).toContain('התורנות שובצה ליוסי לוי במחיר הייחוס');
+    expect(sent()[DANA].images).toHaveLength(0);
     await call(ADMIN, 'POST', `/api/admin/users/${ids[YOSSI]}/adjust`, { amount: 300, note: 'החזרה' });
   });
 

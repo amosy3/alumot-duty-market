@@ -1,4 +1,4 @@
-// Builds RFC 5322 / MIME messages: Hebrew subjects and bodies in UTF-8, plain text plus HTML.
+// Builds RFC 5322 / MIME messages: Hebrew subjects and bodies in UTF-8, plain text plus HTML, and pictures shown in the HTML.
 
 const encoder = new TextEncoder();
 
@@ -10,7 +10,20 @@ function base64(bytes: Uint8Array): string {
 
 /** Base64 of the UTF-8 text, in lines of 76 characters. */
 export function base64Lines(text: string): string {
-  return (base64(encoder.encode(text)).match(/.{1,76}/g) ?? ['']).join('\r\n');
+  return bytesBase64Lines(encoder.encode(text));
+}
+
+/** Base64 of the bytes, in lines of 76 characters. */
+export function bytesBase64Lines(bytes: Uint8Array): string {
+  return (base64(bytes).match(/.{1,76}/g) ?? ['']).join('\r\n');
+}
+
+/** A picture the HTML shows with src="cid:<cid>". The base64 is encoded once and shared by every recipient's copy. */
+export interface InlineImage {
+  cid: string;
+  filename: string;
+  contentType: string;
+  base64Lines: string;
 }
 
 /** RFC 2047 encoded words, at most 45 bytes each, so every word stays within 75 characters. */
@@ -62,13 +75,14 @@ export interface MailContent {
   html: string;
   date: Date;
   messageId: string;
+  inline?: InlineImage[];
 }
 
 /** The whole message, CRLF line endings, no trailing line break. */
 export function composeMessage(m: MailContent): string {
   const boundary = `=_alumot_${m.messageId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
   const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n');
-  return [
+  const headers = [
     `From: ${formatAddress(m.fromName, m.fromEmail)}`,
     `To: ${formatAddress(m.toName, m.toEmail)}`,
     `Subject: ${encodeWords(m.subject)}`,
@@ -76,6 +90,8 @@ export function composeMessage(m: MailContent): string {
     `Message-ID: <${m.messageId}>`,
     'MIME-Version: 1.0',
     'Auto-Submitted: auto-generated',
+  ];
+  const alternative = [
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
     `--${boundary}`,
@@ -89,5 +105,25 @@ export function composeMessage(m: MailContent): string {
     '',
     base64Lines(crlf(m.html)),
     `--${boundary}--`,
+  ];
+  if (!m.inline?.length) return [...headers, ...alternative].join('\r\n');
+  // The text and the HTML, with the pictures the HTML shows beside them.
+  const related = `${boundary}_rel`;
+  return [
+    ...headers,
+    `Content-Type: multipart/related; type="multipart/alternative"; boundary="${related}"`,
+    '',
+    `--${related}`,
+    ...alternative,
+    ...m.inline.flatMap((img) => [
+      `--${related}`,
+      `Content-Type: ${img.contentType}; name="${img.filename}"`,
+      'Content-Transfer-Encoding: base64',
+      `Content-ID: <${img.cid}>`,
+      `Content-Disposition: inline; filename="${img.filename}"`,
+      '',
+      img.base64Lines,
+    ]),
+    `--${related}--`,
   ].join('\r\n');
 }
