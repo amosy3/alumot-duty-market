@@ -301,7 +301,25 @@ const V11: string[] = [
   `CREATE INDEX IF NOT EXISTS bid_changes_user ON bid_changes(user_id)`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+// v12: every change to a bid, in order: placed, lowered, changed by staff, removed. The bids table keeps only each
+// person's latest bid, so this is what lets the price be drawn over the auction's time. amount NULL = removed.
+// Before this, only the latest bid of each person was kept: those are copied in, marked partial.
+const V12: string[] = [
+  `CREATE TABLE IF NOT EXISTS bid_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    auction_id TEXT NOT NULL REFERENCES auctions(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount INTEGER,
+    source TEXT NOT NULL CHECK (source IN ('manual','auto','staff','removed')),
+    created_at TEXT NOT NULL,
+    partial INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS bid_events_auction ON bid_events(auction_id, created_at)`,
+  `INSERT INTO bid_events (auction_id, user_id, amount, source, created_at, partial)
+   SELECT auction_id, user_id, amount, source, updated_at, 1 FROM bids ORDER BY updated_at`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 let ready: Promise<void> | null = null;
 

@@ -102,6 +102,7 @@ route('POST', '/api/auctions/:id/bid', 'active', async (c) => {
 });
 route('GET', '/api/history', 'active', async (c) => svc.history(c.db, c.user.id));
 route('GET', '/api/auto-bids', 'active', async (c) => svc.getAutoBids(c.db, c.user.id));
+route('GET', '/api/auctions/:id/prices', 'active', async (c) => svc.priceHistory(c.db, c.user, c.params[0]));
 route('PUT', '/api/me/notifications', 'active', async (c) => {
   const { email } = await c.body<{ email: unknown }>();
   await svc.setNotifyEmail(c.db, c.user.id, email);

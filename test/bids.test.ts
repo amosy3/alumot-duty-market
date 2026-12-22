@@ -5,7 +5,8 @@ import { getPlatformProxy } from 'wrangler';
 import { handleApi } from '../src/worker/api';
 import { seededRng } from '../src/worker/engine';
 import type { Env } from '../src/worker/env';
-import type { AdminAuction, Dashboard, Lists, Me } from '../src/shared/types';
+import type { AdminAuction, Dashboard, Lists, Me, PriceHistory } from '../src/shared/types';
+import { closeDueAuctions } from '../src/worker/services';
 
 let env: Env;
 let dispose: () => Promise<void>;
@@ -118,5 +119,90 @@ describe('bids, for staff', () => {
   it('no changes once the deadline has passed', async () => {
     clock += 3 * 24 * 3600_000;
     expect((await setBid(ADMIN, YOSSI, { amount: 3, reason: 'מאוחר' })).status).toBe(409);
+  });
+});
+
+describe('the price over time', () => {
+  let typeId = 0;
+  let t0 = 0;
+  const prices = (who: string, id: string) => call<PriceHistory>(who, 'GET', `/api/auctions/${id}/prices`);
+  const at = (h: number) => iso(t0 + h * 3600_000);
+
+  it('keeps every bid event, and draws the lowest bid as steps; the final price closes it', async () => {
+    const lists = (await call<Lists>(ADMIN, 'GET', '/api/lists')).data;
+    typeId = lists.dutyTypes.find((d) => d.name === 'תורנות גנרית')!.id;
+    // Noa has an automatic bid of 9: it goes in when the auction opens.
+    await call(NOA, 'PUT', '/api/auto-bids', [{ dutyTypeId: typeId, amount: 9, enabled: true }]);
+    t0 = clock;
+    const r = await call<{ id: string }>(OFFICER, 'POST', '/api/admin/auctions', {
+      dutyTypeId: typeId,
+      title: 'גרף',
+      deadline: at(10),
+      openingPrice: 20,
+      poolUserIds: [ids[DANA], ids[YOSSI], ids[NOA], ids[OFFICER]],
+    });
+    const id = r.data.id;
+    auctionId = id;
+    clock = t0 + 3600_000;
+    await call(DANA, 'POST', `/api/auctions/${id}/bid`, { amount: 7 });
+    clock = t0 + 2 * 3600_000;
+    await call(YOSSI, 'POST', `/api/auctions/${id}/bid`, { amount: 8 });
+    clock = t0 + 3 * 3600_000;
+    await call(DANA, 'POST', `/api/auctions/${id}/bid`, { amount: 2 });
+    clock = t0 + 3.5 * 3600_000;
+    expect((await call(DANA, 'POST', `/api/auctions/${id}/bid`, { amount: 5 })).status).toBe(409); // a raise: no event
+    clock = t0 + 4 * 3600_000;
+    expect((await setBid(OFFICER, DANA, { amount: null, reason: 'טעות' })).status).toBe(200);
+    clock = t0 + 5 * 3600_000;
+    expect((await call(OFFICER, 'POST', `/api/admin/auctions/${id}/pool`, { add: [], remove: [ids[YOSSI]] })).status).toBe(200);
+
+    const events = await env.DB.prepare(`SELECT user_id, amount, source FROM bid_events WHERE auction_id = ? ORDER BY id`).bind(id).all();
+    expect(events.results.map((e) => [e.user_id, e.amount, e.source])).toEqual([
+      [ids[NOA], 9, 'auto'],
+      [ids[DANA], 7, 'manual'],
+      [ids[YOSSI], 8, 'manual'],
+      [ids[DANA], 2, 'manual'],
+      [ids[DANA], null, 'staff'],
+      [ids[YOSSI], null, 'removed'],
+    ]);
+
+    // While it runs: staff only.
+    expect((await prices(DANA, id)).status).toBe(403);
+    const live = (await prices(OFFICER, id)).data;
+    expect(live).toMatchObject({ closedAt: null, finalPrice: null, partial: false });
+
+    clock = t0 + 10 * 3600_000 + 60_000;
+    await closeDueAuctions(env.DB, iso(clock), seededRng(1));
+    const h = await prices(DANA, id);
+    expect(h.status).toBe(200);
+    expect(h.data.points).toEqual([
+      { at: at(0), lowest: 9 },
+      { at: at(1), lowest: 7 },
+      { at: at(3), lowest: 2 },
+      { at: at(4), lowest: 8 },
+      { at: at(5), lowest: 9 },
+    ]);
+    expect(h.data).toMatchObject({ title: 'גרף', openingPrice: 20, finalPrice: 9, method: 'auction', partial: false });
+  });
+
+  it('marks as partial an auction whose bids came from before every bid was kept', async () => {
+    await env.DB.prepare(`UPDATE bid_events SET partial = 1 WHERE auction_id = ? AND amount = 9`).bind(auctionId).run();
+    expect((await prices(DANA, auctionId)).data.partial).toBe(true);
+  });
+
+  it('someone leaving takes their bids out of open auctions, and that is kept too', async () => {
+    const r = await call<{ id: string }>(ADMIN, 'POST', '/api/admin/auctions', {
+      dutyTypeId: typeId,
+      title: 'עזיבה',
+      deadline: iso(clock + 3600_000),
+      openingPrice: 20,
+      poolUserIds: [ids[DANA], ids[YOSSI], ids[OFFICER]],
+    });
+    clock += 60_000;
+    await call(YOSSI, 'POST', `/api/auctions/${r.data.id}/bid`, { amount: 3 });
+    clock += 60_000;
+    expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[YOSSI]}/leave`)).status).toBe(200);
+    const h = (await prices(ADMIN, r.data.id)).data;
+    expect(h.points.map((p) => p.lowest)).toEqual([null, 3, null]);
   });
 });

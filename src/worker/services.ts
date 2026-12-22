@@ -14,6 +14,7 @@ import type {
   Lists,
   Me,
   OpenAuctionView,
+  PriceHistory,
   RegisterInput,
   Role,
 } from '../shared/types';
@@ -427,21 +428,28 @@ async function ledgerRows(db: D1Database, where: string, params: unknown[], limi
 export async function placeBid(db: D1Database, u: UserRow, auctionId: string, amountInput: unknown, now: string): Promise<void> {
   const amount = Number(amountInput);
   if (!Number.isInteger(amount) || amount < 0 || amount > MAX_BID) throw bad('הצעה היא מספר שלם, 0 ומעלה');
-  const changed = await run(
-    db,
-    `INSERT INTO bids (auction_id, user_id, amount, source, updated_at)
-     SELECT ?1, ?2, ?3, 'manual', ?4
-     WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open' AND deadline > ?4
-         AND (opening_price_cents IS NULL OR ?3 * 100 <= opening_price_cents))
-       AND EXISTS (SELECT 1 FROM auction_pool WHERE auction_id = ?1 AND user_id = ?2)
-     ON CONFLICT(auction_id, user_id) DO UPDATE SET amount = excluded.amount, source = 'manual', updated_at = excluded.updated_at
-     WHERE excluded.amount < bids.amount`,
-    auctionId,
-    u.id,
-    amount,
-    now,
-  );
-  if (changed === 1) return;
+  const [placed] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO bids (auction_id, user_id, amount, source, updated_at)
+         SELECT ?1, ?2, ?3, 'manual', ?4
+         WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open' AND deadline > ?4
+             AND (opening_price_cents IS NULL OR ?3 * 100 <= opening_price_cents))
+           AND EXISTS (SELECT 1 FROM auction_pool WHERE auction_id = ?1 AND user_id = ?2)
+         ON CONFLICT(auction_id, user_id) DO UPDATE SET amount = excluded.amount, source = 'manual', updated_at = excluded.updated_at
+         WHERE excluded.amount < bids.amount`,
+      )
+      .bind(auctionId, u.id, amount, now),
+    // Written only if the bid above took: the row then holds exactly this bid, at this moment.
+    db
+      .prepare(
+        `INSERT INTO bid_events (auction_id, user_id, amount, source, created_at)
+         SELECT ?1, ?2, ?3, 'manual', ?4
+         WHERE EXISTS (SELECT 1 FROM bids WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?3 AND source = 'manual' AND updated_at = ?4)`,
+      )
+      .bind(auctionId, u.id, amount, now),
+  ]);
+  if ((placed.meta?.changes ?? 0) === 1) return;
   const a = await first<{ status: string; deadline: string; opening_price_cents: number | null }>(
     db,
     `SELECT status, deadline, opening_price_cents FROM auctions WHERE id = ?`,
@@ -454,6 +462,60 @@ export async function placeBid(db: D1Database, u: UserRow, auctionId: string, am
   const inPool = await first(db, `SELECT 1 AS x FROM auction_pool WHERE auction_id = ? AND user_id = ?`, auctionId, u.id);
   if (!inPool) throw new HttpError(403, 'אתה לא בפוטנציאל של המכרז הזה');
   throw conflict('אפשר רק להוריד הצעה: הסכום חייב להיות נמוך מההצעה הקודמת שלך');
+}
+
+// ---------------------------------------------------------------- price over time
+
+/**
+ * The lowest bid over an auction's time, as a step at each change. Everyone sees it once the auction is over (they
+ * could watch the lowest bid while it ran); while it runs, only staff. It names no one.
+ */
+export async function priceHistory(db: D1Database, viewer: UserRow, auctionId: string): Promise<PriceHistory> {
+  const a = await first<{
+    title: string;
+    status: string;
+    created_at: string;
+    closed_at: string | null;
+    deadline: string;
+    opening_cents: number | null;
+    price_cents: number | null;
+    method: PriceHistory['method'];
+  }>(
+    db,
+    `SELECT a.title, a.status, a.created_at, a.closed_at, a.deadline, COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
+       a.price_cents, a.method
+     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id WHERE a.id = ?`,
+    auctionId,
+  );
+  if (!a) throw notFound('המכרז לא נמצא');
+  const running = a.status === 'open' || a.status === 'closing';
+  if (running && viewer.role === 'user') throw new HttpError(403, 'הגרף מתפרסם כשהמכרז נסגר');
+  const events = await all<{ user_id: number; amount: number | null; created_at: string; partial: number }>(
+    db,
+    `SELECT user_id, amount, created_at, partial FROM bid_events WHERE auction_id = ? ORDER BY created_at, id`,
+    auctionId,
+  );
+  const current = new Map<number, number>();
+  const points: PriceHistory['points'] = [{ at: a.created_at, lowest: null }];
+  for (const e of events) {
+    if (e.amount === null) current.delete(e.user_id);
+    else current.set(e.user_id, e.amount);
+    const lowest = current.size ? Math.min(...current.values()) : null;
+    const last = points[points.length - 1];
+    if (e.created_at <= last.at) last.lowest = lowest;
+    else if (lowest !== last.lowest) points.push({ at: e.created_at, lowest });
+  }
+  return {
+    title: a.title,
+    openedAt: a.created_at,
+    closedAt: running ? null : a.closed_at,
+    deadline: a.deadline,
+    openingPrice: fromCentsOrNull(a.opening_cents),
+    finalPrice: running ? null : fromCentsOrNull(a.price_cents),
+    method: a.method,
+    points,
+    partial: events.some((e) => e.partial === 1),
+  };
 }
 
 // ---------------------------------------------------------------- bids: staff corrections
@@ -503,6 +565,13 @@ export async function staffSetBid(
          WHERE ${open} AND EXISTS (SELECT 1 FROM bids WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?4 AND source = ?5)`,
       )
       .bind(auctionId, userId, now, bid.amount, bid.source, amount, reason, actor.id),
+    db
+      .prepare(
+        `INSERT INTO bid_events (auction_id, user_id, amount, source, created_at)
+         SELECT ?1, ?2, ?6, 'staff', ?3
+         WHERE ${open} AND EXISTS (SELECT 1 FROM bids WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?4 AND source = ?5)`,
+      )
+      .bind(auctionId, userId, now, bid.amount, bid.source, amount),
     amount === null
       ? db
           .prepare(`DELETE FROM bids WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?4 AND source = ?5 AND ${open}`)
@@ -514,7 +583,7 @@ export async function staffSetBid(
           )
           .bind(auctionId, userId, now, bid.amount, bid.source, amount),
   ]);
-  if ((results[1].meta?.changes ?? 0) !== 1) throw conflict('המכרז או ההצעה השתנו בינתיים. כדאי לרענן ולנסות שוב.');
+  if ((results[2].meta?.changes ?? 0) !== 1) throw conflict('המכרז או ההצעה השתנו בינתיים. כדאי לרענן ולנסות שוב.');
 }
 
 // ---------------------------------------------------------------- auctions: shared pieces
@@ -698,6 +767,9 @@ export async function createAuction(
              AND ab.amount * 100 <= ?5`,
         )
         .bind(id, now, type.id, poolJson, openingCents),
+      db
+        .prepare(`INSERT INTO bid_events (auction_id, user_id, amount, source, created_at) SELECT auction_id, user_id, amount, source, updated_at FROM bids WHERE auction_id = ?`)
+        .bind(id),
     ]);
   }
   return { id, forced: forced !== null };
@@ -726,6 +798,12 @@ export async function editPool(db: D1Database, auctionId: string, addInput: unkn
   if (current.size - remove.length + add.length < MIN_POOL) throw bad('בפוטנציאל צריכים להישאר לפחות שני אנשים');
   const guard = `EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open')`;
   await db.batch([
+    db
+      .prepare(
+        `INSERT INTO bid_events (auction_id, user_id, amount, source, created_at)
+         SELECT auction_id, user_id, NULL, 'removed', ?3 FROM bids WHERE auction_id = ?1 AND user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`,
+      )
+      .bind(auctionId, JSON.stringify(remove), now),
     db.prepare(`DELETE FROM bids WHERE auction_id = ?1 AND user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`).bind(auctionId, JSON.stringify(remove)),
     db.prepare(`DELETE FROM auction_pool WHERE auction_id = ?1 AND user_id IN (SELECT value FROM json_each(?2)) AND ${guard}`).bind(auctionId, JSON.stringify(remove)),
     db
@@ -742,6 +820,13 @@ export async function editPool(db: D1Database, auctionId: string, addInput: unkn
            AND (?5 IS NULL OR ab.amount * 100 <= ?5)`,
       )
       .bind(auctionId, JSON.stringify(add), now, a.duty_type_id, a.opening_price_cents),
+    db
+      .prepare(
+        `INSERT INTO bid_events (auction_id, user_id, amount, source, created_at)
+         SELECT auction_id, user_id, amount, 'auto', updated_at FROM bids
+         WHERE auction_id = ?1 AND user_id IN (SELECT value FROM json_each(?2)) AND source = 'auto' AND updated_at = ?3`,
+      )
+      .bind(auctionId, JSON.stringify(add), now),
     ...(add.length ? [enqueueNotice(db, 'added', auctionId, now, WHEN_OPEN, [], add)] : []),
   ]);
 }
@@ -1139,6 +1224,12 @@ export async function leaveUser(db: D1Database, actor: UserRow, userId: number, 
       )
       .bind(userId, actor.id, now),
     db.prepare(`UPDATE users SET status = 'left', left_at = ?, bankrupt_since = NULL WHERE id = ? AND status = 'active'`).bind(now, userId),
+    db
+      .prepare(
+        `INSERT INTO bid_events (auction_id, user_id, amount, source, created_at)
+         SELECT auction_id, user_id, NULL, 'removed', ?2 FROM bids WHERE user_id = ?1 AND auction_id IN (SELECT id FROM auctions WHERE status = 'open')`,
+      )
+      .bind(userId, now),
     db.prepare(`DELETE FROM bids WHERE user_id = ? AND auction_id IN (SELECT id FROM auctions WHERE status = 'open')`).bind(userId),
     db.prepare(`DELETE FROM auction_pool WHERE user_id = ? AND auction_id IN (SELECT id FROM auctions WHERE status = 'open')`).bind(userId),
     db

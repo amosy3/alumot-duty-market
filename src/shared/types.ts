@@ -119,6 +119,21 @@ export interface OpenAuctionView {
   staffChange: { byName: string; reason: string; at: string; newAmount: number | null } | null;
 }
 
+/** The lowest bid over an auction's time: a step at each change. lowest null = no bids at that point. */
+export interface PriceHistory {
+  title: string;
+  openedAt: string;
+  /** Null while the auction is open. */
+  closedAt: string | null;
+  deadline: string;
+  openingPrice: number | null;
+  finalPrice: number | null;
+  method: Method | null;
+  points: { at: string; lowest: number | null }[];
+  /** Part of the auction ran before every bid was kept: before then, only each person's latest bid is known. */
+  partial: boolean;
+}
+
 /** A change staff made to someone's bid in an open auction. newAmount null = removed. */
 export interface BidChange {
   userName: string;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AdminAuction, AdminUser, HandoverView, Lists, Me, PoolEntry } from '../../../shared/types';
 import { api } from '../../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, toLocalInput } from '../../format';
+import { PriceGraph } from '../../PriceGraph';
 import { type Person, TransferList } from '../../TransferList';
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Select, TextArea, useAction, useToast } from '../../ui';
 
@@ -432,6 +433,8 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
         </details>
       )}
       {bidOf && <EditBid a={a} p={bidOf} onClose={() => setBidOf(null)} onSaved={onChange} />}
+
+      {(a.status === 'open' || a.method === 'auction') && <PriceGraph auctionId={a.id} />}
 
       <p className="text-xs text-gray-400">נפתח על ידי {a.createdByName ?? '—'} · {fmtDateTime(a.createdAt)}</p>
 

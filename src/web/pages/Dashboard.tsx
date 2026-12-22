@@ -3,6 +3,7 @@ import type { ClosedAuctionView, Dashboard as DashboardData, OpenAuctionView } f
 import { api } from '../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, METHOD_LABEL } from '../format';
 import { MyOffer, OfferModal, SwapCard } from '../Handovers';
+import { PriceGraph } from '../PriceGraph';
 import { Badge, Button, Card, Empty, ErrorBox, Input, Loading, Section, useAction } from '../ui';
 
 const POLL_MS = 30_000;
@@ -298,6 +299,11 @@ export function ClosedCard({ a }: { a: ClosedAuctionView }) {
               {a.method === 'auction' && ` · ${a.bidCount} הצעות`}
             </p>
             {a.status === 'void' && a.note && <p className="text-xs text-red-600">{a.note}</p>}
+            {a.method === 'auction' && (
+              <div className="pt-2">
+                <PriceGraph auctionId={a.id} />
+              </div>
+            )}
           </>
         )}
       </div>
