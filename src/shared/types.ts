@@ -115,6 +115,19 @@ export interface OpenAuctionView {
   mySource: 'manual' | 'auto' | null;
   leading: boolean;
   tied: boolean;
+  /** The last change staff made to my bid here, if any. */
+  staffChange: { byName: string; reason: string; at: string; newAmount: number | null } | null;
+}
+
+/** A change staff made to someone's bid in an open auction. newAmount null = removed. */
+export interface BidChange {
+  userName: string;
+  oldAmount: number;
+  oldSource: 'manual' | 'auto';
+  newAmount: number | null;
+  reason: string;
+  byName: string;
+  at: string;
 }
 
 export interface ClosedAuctionView {
@@ -223,7 +236,6 @@ export interface PoolEntry {
   name: string;
   branch: string | null;
   hasBid: boolean;
-  // Only admins get bid amounts.
   bid: number | null;
   source: 'manual' | 'auto' | null;
   /** Exempt from the duty type, and put in the pool on purpose. */
@@ -252,6 +264,7 @@ export interface AdminAuction {
   lowest: number | null;
   bidCount: number;
   pool: PoolEntry[];
+  bidChanges: BidChange[];
   createdByName: string | null;
   createdAt: string;
   closedAt: string | null;

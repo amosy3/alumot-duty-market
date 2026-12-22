@@ -218,13 +218,13 @@ describe('an auction with live bidding', () => {
     expect((await call(ADMIN, 'POST', `/api/auctions/${auctionId}/bid`, { amount: 1 })).status).toBe(403);
   });
 
-  it('the admin sees amounts; the duty officer sees only who bid', async () => {
-    const a = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data.find((x) => x.id === auctionId)!;
-    expect(a.pool.filter((p) => p.bid !== null).map((p) => p.bid).sort()).toEqual([5, 5, 6]);
-    const o = (await call<AdminAuction[]>(users[3], 'GET', '/api/admin/auctions')).data.find((x) => x.id === auctionId)!;
-    expect(o.pool.every((p) => p.bid === null)).toBe(true);
-    expect(o.pool.filter((p) => p.hasBid)).toHaveLength(3);
-    expect(o.lowest).toBe(5);
+  it('the admin and the duty officer both see every amount', async () => {
+    for (const who of [ADMIN, users[3]]) {
+      const a = (await call<AdminAuction[]>(who, 'GET', '/api/admin/auctions')).data.find((x) => x.id === auctionId)!;
+      expect(a.pool.filter((p) => p.bid !== null).map((p) => p.bid).sort()).toEqual([5, 5, 6]);
+      expect(a.pool.filter((p) => p.hasBid)).toHaveLength(3);
+      expect(a.lowest).toBe(5);
+    }
   });
 
   it('early close is refused until everyone has bid', async () => {

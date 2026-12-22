@@ -187,7 +187,11 @@ route('PATCH', '/api/admin/duty-types/:id', 'staff', async (c) => {
   return svc.getLists(c.db);
 });
 
-route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db, c.user));
+route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db));
+route('PUT', '/api/admin/auctions/:id/bids/:user', 'staff', async (c) => {
+  await svc.staffSetBid(c.db, c.user, c.params[0], intParam(c, 1), await c.body<{ amount?: unknown; reason?: unknown }>(), c.now);
+  return ok;
+});
 route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng), true);
 route(
   'POST',

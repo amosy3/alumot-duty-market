@@ -283,7 +283,25 @@ const V10: string[] = [
   `CREATE INDEX IF NOT EXISTS client_reports_ip ON client_reports(ip_hash, created_at)`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
+// v11: staff may change or remove someone's bid in an open auction (a mistake, at their request). Every such change
+// is kept: who, when, from what to what, and why. new_amount NULL = the bid was removed.
+const V11: string[] = [
+  `CREATE TABLE IF NOT EXISTS bid_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    auction_id TEXT NOT NULL REFERENCES auctions(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    old_amount INTEGER NOT NULL,
+    old_source TEXT NOT NULL,
+    new_amount INTEGER,
+    reason TEXT NOT NULL,
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS bid_changes_auction ON bid_changes(auction_id)`,
+  `CREATE INDEX IF NOT EXISTS bid_changes_user ON bid_changes(user_id)`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 let ready: Promise<void> | null = null;
 

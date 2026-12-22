@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AdminAuction, AdminUser, HandoverView, Lists, Me } from '../../../shared/types';
+import type { AdminAuction, AdminUser, HandoverView, Lists, Me, PoolEntry } from '../../../shared/types';
 import { api } from '../../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, toLocalInput } from '../../format';
 import { type Person, TransferList } from '../../TransferList';
@@ -124,6 +124,56 @@ function BankruptWarning({ names }: { names: string[] }) {
     <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
       יש בפוטנציאל פושט רגל ({names.join(', ')}). לא ייפתח מכרז: התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר הייחוס.
     </p>
+  );
+}
+
+// ------------------------------------------------------------------ a bid, corrected by staff
+
+function EditBid({ a, p, onClose, onSaved }: { a: AdminAuction; p: PoolEntry; onClose: () => void; onSaved: () => Promise<void> | void }) {
+  const [amount, setAmount] = useState(String(p.bid ?? ''));
+  const [reason, setReason] = useState('');
+  const { busy, run } = useAction();
+  const n = Number(amount);
+  const valid = /^\d+$/.test(amount.trim()) && (a.openingPrice === null || n <= a.openingPrice) && n !== p.bid;
+  const save = (remove: boolean) =>
+    run(
+      remove ? 'remove' : 'save',
+      async () => {
+        await api('PUT', `/api/admin/auctions/${a.id}/bids/${p.userId}`, { amount: remove ? null : n, reason });
+        await onSaved();
+        onClose();
+      },
+      remove ? 'ההצעה הוסרה' : 'ההצעה עודכנה',
+    );
+  return (
+    <Modal title={`ההצעה של ${p.name}`} onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-gray-700">
+          ההצעה עכשיו: <b>{fmtNum(p.bid)}</b>
+          {p.source === 'auto' && ' (הצעה אוטומטית מהפרופיל)'}
+        </p>
+        {p.source === 'auto' && (
+          <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            ההצעה האוטומטית נשארת בפרופיל ותוגש שוב במכרזים הבאים מהסוג הזה, עד שישנו אותה שם.
+          </p>
+        )}
+        <Field label="סכום חדש" hint={a.openingPrice !== null ? `עד מחיר הפתיחה, ${fmtNum(a.openingPrice)}. אפשר גם להעלות.` : undefined}>
+          <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <Field label="סיבה" hint="נשמרת ביומן של המכרז, ומוצגת למציע ליד ההצעה.">
+          <Input value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} placeholder="למשל: הציע בטעות וביקש לתקן" />
+        </Field>
+        <p className="text-xs text-gray-500">אחרי הסרה אפשר להגיש הצעה חדשה בכל סכום עד מחיר הפתיחה.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!valid || !reason.trim()} busy={busy === 'save'} onClick={() => void save(false)}>
+            שמירת הסכום
+          </Button>
+          <Button kind="danger" disabled={!reason.trim()} busy={busy === 'remove'} onClick={() => void save(true)}>
+            הסרת ההצעה
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -270,7 +320,7 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
   const [editing, setEditing] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [reassigning, setReassigning] = useState(false);
-  const isAdmin = me.role === 'admin';
+  const [bidOf, setBidOf] = useState<PoolEntry | null>(null);
   const allBid = a.pool.length > 0 && a.pool.every((p) => p.hasBid);
   const msLeft = Date.parse(a.deadline) - Date.now();
   const sortedPool = useMemo(
@@ -348,19 +398,40 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
             <li key={p.userId} className="flex items-center gap-2">
               <span className={p.hasBid ? 'text-emerald-600' : 'text-gray-300'}>{p.hasBid ? '✓' : '○'}</span>
               <span>{p.name}</span>
-              {isAdmin && p.bid !== null && (
+              {p.bid !== null && (
                 <span className="rounded-md bg-white px-1.5 text-xs font-semibold text-gray-700">
                   {fmtNum(p.bid)}
                   {p.source === 'auto' && ' · אוטו'}
                 </span>
+              )}
+              {a.status === 'open' && p.bid !== null && (
+                <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setBidOf(p)}>
+                  עריכה
+                </button>
               )}
               {p.exemptOk && <Badge tone="amber">פטור, צורף באישור</Badge>}
               {p.userId === a.winnerId && <span className="text-xs text-emerald-700">זוכה</span>}
             </li>
           ))}
         </ul>
-        {!isAdmin && <p className="mt-2 text-xs text-gray-400">רק מנהל רואה את סכומי ההצעות.</p>}
       </details>
+      {a.bidChanges.length > 0 && (
+        <details className="rounded-xl bg-amber-50 px-3 py-2 text-sm">
+          <summary className="cursor-pointer text-amber-800">שינויים שהצוות עשה בהצעות ({a.bidChanges.length})</summary>
+          <ul className="mt-2 space-y-1">
+            {a.bidChanges.map((c, i) => (
+              <li key={i}>
+                <span className="text-xs text-gray-500">{fmtDateTime(c.at)}</span> ·{' '}
+                {c.newAmount === null
+                  ? `ההצעה של ${c.userName} (${fmtNum(c.oldAmount)}${c.oldSource === 'auto' ? ', אוטומטית' : ''}) הוסרה`
+                  : `ההצעה של ${c.userName} שונתה מ-${fmtNum(c.oldAmount)} ל-${fmtNum(c.newAmount)}`}{' '}
+                על ידי {c.byName}. סיבה: {c.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {bidOf && <EditBid a={a} p={bidOf} onClose={() => setBidOf(null)} onSaved={onChange} />}
 
       <p className="text-xs text-gray-400">נפתח על ידי {a.createdByName ?? '—'} · {fmtDateTime(a.createdAt)}</p>
 

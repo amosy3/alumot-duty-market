@@ -202,6 +202,15 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         </div>
       </div>
 
+      {a.staffChange && (
+        <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          {a.staffChange.newAmount === null
+            ? `ההצעה שלך הוסרה על ידי ${a.staffChange.byName}. אפשר להגיש הצעה חדשה.`
+            : `ההצעה שלך שונתה ל-${fmtNum(a.staffChange.newAmount)} על ידי ${a.staffChange.byName}.`}{' '}
+          סיבה: {a.staffChange.reason}
+        </p>
+      )}
+
       {a.myBid !== null && (
         <p className="text-sm">
           {a.tied ? (

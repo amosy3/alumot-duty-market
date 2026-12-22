@@ -3,6 +3,7 @@ import type {
   AdminUser,
   Analytics,
   AutoBid,
+  BidChange,
   ClosedAuctionView,
   CreateAuctionInput,
   Dashboard,
@@ -313,17 +314,30 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
      ORDER BY a.deadline`,
     u.id,
   );
-  const bidRows = await all<{ auction_id: string; user_id: number; amount: number; source: 'manual' | 'auto' }>(
+  const bidRows = await all<{ auction_id: string; user_id: number; amount: number; source: 'manual' | 'auto'; updated_at: string }>(
     db,
-    `SELECT b.auction_id, b.user_id, b.amount, b.source FROM bids b
+    `SELECT b.auction_id, b.user_id, b.amount, b.source, b.updated_at FROM bids b
      JOIN auction_pool p ON p.auction_id = b.auction_id AND p.user_id = ?
      JOIN auctions a ON a.id = b.auction_id
      WHERE a.status IN ('open', 'closing')`,
     u.id,
   );
+  const changes = await all<{ auction_id: string; new_amount: number | null; reason: string; created_at: string; by_name: string }>(
+    db,
+    `SELECT bc.auction_id, bc.new_amount, bc.reason, bc.created_at, s.full_name AS by_name
+     FROM bid_changes bc JOIN users s ON s.id = bc.created_by JOIN auctions a ON a.id = bc.auction_id
+     WHERE bc.user_id = ? AND a.status IN ('open', 'closing') ORDER BY bc.id`,
+    u.id,
+  );
   const open: OpenAuctionView[] = openRows.map((a) => {
     const bids = bidRows.filter((b) => b.auction_id === a.id).map((b) => ({ userId: b.user_id, amount: b.amount, source: b.source }));
     const s = standing(bids, u.id);
+    const change = changes.filter((c) => c.auction_id === a.id).at(-1);
+    const mine = bidRows.find((b) => b.auction_id === a.id && b.user_id === u.id);
+    const staffChange =
+      change && !(mine && mine.updated_at > change.created_at)
+        ? { byName: change.by_name, reason: change.reason, at: change.created_at, newAmount: change.new_amount }
+        : null;
     return {
       id: a.id,
       title: a.title,
@@ -341,6 +355,7 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
       mySource: bids.find((b) => b.userId === u.id)?.source ?? null,
       leading: s.leading,
       tied: s.tied,
+      staffChange,
     };
   });
 
@@ -439,6 +454,67 @@ export async function placeBid(db: D1Database, u: UserRow, auctionId: string, am
   const inPool = await first(db, `SELECT 1 AS x FROM auction_pool WHERE auction_id = ? AND user_id = ?`, auctionId, u.id);
   if (!inPool) throw new HttpError(403, 'אתה לא בפוטנציאל של המכרז הזה');
   throw conflict('אפשר רק להוריד הצעה: הסכום חייב להיות נמוך מההצעה הקודמת שלך');
+}
+
+// ---------------------------------------------------------------- bids: staff corrections
+
+/**
+ * Staff change or remove someone's bid in an open auction: a mistake, at their request. Any amount up to the opening
+ * price, raising included, which bidders cannot do themselves. Every change is kept, with who made it and why.
+ * amount null removes the bid: the person is back to not having bid, and may bid again, any amount up to the cap.
+ */
+export async function staffSetBid(
+  db: D1Database,
+  actor: UserRow,
+  auctionId: string,
+  userId: number,
+  input: { amount?: unknown; reason?: unknown },
+  now: string,
+): Promise<void> {
+  const reason = cleanText(input.reason, 'סיבה', 300);
+  const amount = input.amount === null ? null : Number(input.amount);
+  if (amount !== null && (!Number.isInteger(amount) || amount < 0 || amount > MAX_BID)) throw bad('הצעה היא מספר שלם, 0 ומעלה');
+  const a = await first<{ status: string; deadline: string; opening_price_cents: number | null }>(
+    db,
+    `SELECT status, deadline, opening_price_cents FROM auctions WHERE id = ?`,
+    auctionId,
+  );
+  if (!a) throw notFound('המכרז לא נמצא');
+  if (a.status !== 'open' || a.deadline <= now) throw conflict('המכרז כבר נסגר, ואי אפשר לשנות בו הצעות');
+  if (amount !== null && a.opening_price_cents !== null && amount * 100 > a.opening_price_cents)
+    throw bad(`מחיר הפתיחה הוא הסכום המקסימלי: אפשר עד ${fromCents(a.opening_price_cents)} שיבולים`);
+  const bid = await first<{ amount: number; source: 'manual' | 'auto' }>(
+    db,
+    `SELECT amount, source FROM bids WHERE auction_id = ? AND user_id = ?`,
+    auctionId,
+    userId,
+  );
+  if (!bid) throw conflict('אין לו הצעה במכרז הזה');
+  if (amount === bid.amount) throw bad('זה כבר הסכום של ההצעה');
+
+  // Both statements test the same state in one transaction, so both apply or neither does: not if the auction
+  // started closing, or the bid changed, since it was read.
+  const open = `EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open' AND deadline > ?3)`;
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO bid_changes (auction_id, user_id, old_amount, old_source, new_amount, reason, created_by, created_at)
+         SELECT ?1, ?2, ?4, ?5, ?6, ?7, ?8, ?3
+         WHERE ${open} AND EXISTS (SELECT 1 FROM bids WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?4 AND source = ?5)`,
+      )
+      .bind(auctionId, userId, now, bid.amount, bid.source, amount, reason, actor.id),
+    amount === null
+      ? db
+          .prepare(`DELETE FROM bids WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?4 AND source = ?5 AND ${open}`)
+          .bind(auctionId, userId, now, bid.amount, bid.source)
+      : db
+          .prepare(
+            `UPDATE bids SET amount = ?6, source = 'manual', updated_at = ?3
+             WHERE auction_id = ?1 AND user_id = ?2 AND amount = ?4 AND source = ?5 AND ${open}`,
+          )
+          .bind(auctionId, userId, now, bid.amount, bid.source, amount),
+  ]);
+  if ((results[1].meta?.changes ?? 0) !== 1) throw conflict('המכרז או ההצעה השתנו בינתיים. כדאי לרענן ולנסות שוב.');
 }
 
 // ---------------------------------------------------------------- auctions: shared pieces
@@ -803,8 +879,7 @@ export async function closeDueAuctions(db: D1Database, now: string, rng: Rng): P
 
 // ---------------------------------------------------------------- auctions: staff view
 
-export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<AdminAuction[]> {
-  const showAmounts = viewer.role === 'admin';
+export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
   const rows = await all<{
     id: string;
     title: string;
@@ -854,8 +929,36 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
      WHERE p.auction_id IN (SELECT id FROM auctions ORDER BY created_at DESC LIMIT 100)
      ORDER BY u.full_name`,
   );
+  const changeRows = await all<{
+    auction_id: string;
+    user_name: string;
+    old_amount: number;
+    old_source: 'manual' | 'auto';
+    new_amount: number | null;
+    reason: string;
+    by_name: string;
+    created_at: string;
+  }>(
+    db,
+    `SELECT bc.auction_id, u.full_name AS user_name, bc.old_amount, bc.old_source, bc.new_amount, bc.reason,
+       s.full_name AS by_name, bc.created_at
+     FROM bid_changes bc JOIN users u ON u.id = bc.user_id JOIN users s ON s.id = bc.created_by
+     WHERE bc.auction_id IN (SELECT id FROM auctions ORDER BY created_at DESC LIMIT 100)
+     ORDER BY bc.id`,
+  );
   return rows.map((a) => {
     const pool = poolRows.filter((p) => p.auction_id === a.id);
+    const bidChanges: BidChange[] = changeRows
+      .filter((r) => r.auction_id === a.id)
+      .map((r) => ({
+        userName: r.user_name,
+        oldAmount: r.old_amount,
+        oldSource: r.old_source,
+        newAmount: r.new_amount,
+        reason: r.reason,
+        byName: r.by_name,
+        at: r.created_at,
+      }));
     const amounts = pool.filter((p) => p.amount !== null).map((p) => p.amount as number);
     const status = a.status === 'closing' ? 'open' : a.status === 'voiding' ? 'closed' : a.status;
     return {
@@ -883,10 +986,11 @@ export async function adminAuctions(db: D1Database, viewer: UserRow): Promise<Ad
         name: p.name,
         branch: p.branch,
         hasBid: p.amount !== null,
-        bid: showAmounts ? p.amount : null,
+        bid: p.amount,
         source: p.source,
         exemptOk: p.exempt_ok === 1,
       })),
+      bidChanges,
       createdByName: a.created_by_name,
       createdAt: a.created_at,
       closedAt: a.closed_at,
