@@ -221,8 +221,9 @@ function devClient(): AuthClient {
 }
 
 const FIREBASE_ERRORS: Record<string, string> = {
-  'auth/invalid-credential': 'אימייל או סיסמה שגויים',
-  'auth/wrong-password': 'אימייל או סיסמה שגויים',
+  // Firebase deletes the password of an address it has not seen verified the first time its owner signs in with Google.
+  'auth/invalid-credential': 'אימייל או סיסמה שגויים. אם נכנסת פעם עם Google, הסיסמה כבר לא פעילה: אפשר להיכנס עם Google, או לאפס סיסמה.',
+  'auth/wrong-password': 'אימייל או סיסמה שגויים. אם נכנסת פעם עם Google, הסיסמה כבר לא פעילה: אפשר להיכנס עם Google, או לאפס סיסמה.',
   'auth/user-not-found': 'אין משתמש עם האימייל הזה',
   'auth/email-already-in-use': 'כבר יש חשבון עם האימייל הזה. אפשר להיכנס או לאפס סיסמה.',
   'auth/weak-password': 'סיסמה חלשה מדי: לפחות 6 תווים',

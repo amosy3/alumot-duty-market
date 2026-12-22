@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import { authClient, authErrorMessage, mailFrom, type AuthUser } from '../auth';
+import { authClient, authErrorMessage, mailFrom, siteConfig, type AuthUser } from '../auth';
 import { Button, Card, ErrorBox, Field, Input } from '../ui';
 import { reportFailure } from '../report';
 import { useLatestVersion } from '../version';
@@ -62,7 +62,12 @@ function LoginForm() {
     if (mode === 'reset')
       return void go('form', async () => {
         await client.resetPassword!(email);
-        setInfo('אם יש חשבון עם הכתובת הזו, נשלח אליה קישור לאיפוס סיסמה.');
+        // Firebase sends this one, from its own address, and says nothing when there is no such account.
+        const domain = siteConfig()?.firebase?.authDomain;
+        setInfo(
+          `אם יש חשבון עם הכתובת הזו, נשלח אליה קישור לאיפוס סיסמה${domain ? `, מהכתובת noreply@${domain}` : ''}. ` +
+            'אם הוא לא מגיע תוך כמה דקות, כדאי לבדוק בספאם ולוודא שזו הכתובת שנרשמת איתה. עם חשבון Gmail אפשר גם פשוט להיכנס עם Google.',
+        );
       });
     void go('form', () => (mode === 'signin' ? client.emailSignIn!(email, password) : client.emailSignUp!(email, password)));
   };
