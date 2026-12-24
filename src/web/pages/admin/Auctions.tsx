@@ -119,6 +119,42 @@ function ExemptWarning({ names, confirmed, onConfirm, onRemove }: { names: strin
   );
 }
 
+/** People in the new pool who cannot win: they pay their share, but cannot bid, be drawn or be forced. */
+function NoWinPicker({ pool, value, onChange }: { pool: Person[]; value: Set<number>; onChange: (v: Set<number>) => void }) {
+  const marked = pool.filter((p) => value.has(p.id));
+  const options = pool.filter((p) => !value.has(p.id)).map((p) => ({ value: p.id, label: p.name }));
+  return (
+    <div className="space-y-2 rounded-xl bg-gray-50 p-3">
+      <p className="font-medium">לא יכולים לזכות (רשות)</p>
+      <p className="text-xs text-gray-500">
+        מי שמסומן נשאר בפוטנציאל ומשלם את חלקו לזוכה, אבל לא מגיש הצעה, לא עולה בהגרלה ולא משובץ בשיבוץ כפוי. למשל בגלל אילוץ אישי, או דד-ליין
+        קרוב. אפשר לסמן ולבטל גם אחרי הפרסום, כל עוד המכרז פתוח.
+      </p>
+      {marked.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {marked.map((p) => (
+            <span key={p.id} className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 text-sm shadow-sm">
+              {p.name}
+              <button
+                type="button"
+                aria-label={`ביטול הסימון של ${p.name}`}
+                className="px-1 text-gray-400 hover:text-gray-700"
+                onClick={() => onChange(new Set([...value].filter((id) => id !== p.id)))}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {options.length > 0 && (
+        <Select value="" onChange={(e) => e.target.value && onChange(new Set([...value, Number(e.target.value)]))} placeholder="סימון מישהו מהפוטנציאל…" options={options} />
+      )}
+      {pool.length > 0 && marked.length >= pool.length && <ErrorBox error="צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות" />}
+    </div>
+  );
+}
+
 function BankruptWarning({ names }: { names: string[] }) {
   if (!names.length) return null;
   return (
@@ -197,6 +233,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
   const priceValid = /^\d+$/.test(openingPrice.trim());
   const people = useMemo(() => toPeople(users, dutyTypeId), [users, dutyTypeId]);
   const [allowExempt, setAllowExempt] = useState(false);
+  const [noWin, setNoWin] = useState<Set<number>>(new Set());
 
   // Switching the duty type can make people already picked exempt: they stay, under the exemption warning.
   const changeType = (id: number) => {
@@ -209,6 +246,8 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
   const everyone = !people.some((p) => selected.has(p.id));
   const pool = everyone ? people.filter((p) => !p.exempt) : people.filter((p) => selected.has(p.id));
   const exemptInPool = pool.filter((p) => p.exempt);
+  const noWinInPool = pool.filter((p) => noWin.has(p.id));
+  const able = pool.length - noWinInPool.length;
 
   const publish = () =>
     run('publish', async () => {
@@ -222,6 +261,7 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         openingPrice: Number(openingPrice),
         poolUserIds: pool.map((p) => p.id),
         allowExempt: exemptInPool.length > 0 && allowExempt,
+        noWinUserIds: noWinInPool.map((p) => p.id),
       });
       toast(r.forced ? 'היה פושט רגל בפוטנציאל: התורנות שובצה אוטומטית' : 'המכרז נפתח');
       onCreated();
@@ -289,10 +329,11 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         onConfirm={setAllowExempt}
         onRemove={() => setSelected(new Set([...selected].filter((id) => !exemptInPool.some((p) => p.id === id))))}
       />
-      <BankruptWarning names={pool.filter((p) => p.bankrupt).map((p) => p.name)} />
+      <NoWinPicker pool={pool} value={noWin} onChange={setNoWin} />
+      <BankruptWarning names={pool.filter((p) => p.bankrupt && !noWin.has(p.id)).map((p) => p.name)} />
       <Button
         busy={busy === 'publish'}
-        disabled={pool.length < 2 || !type || !priceValid || !deadline || (exemptInPool.length > 0 && !allowExempt)}
+        disabled={pool.length < 2 || able < 1 || !type || !priceValid || !deadline || (exemptInPool.length > 0 && !allowExempt)}
         onClick={() => void publish()}
       >
         {everyone ? `פרסום לכל הזמינים (${pool.length})` : `פרסום לנבחרים (${pool.length})`}
@@ -322,12 +363,27 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
   const [voiding, setVoiding] = useState(false);
   const [reassigning, setReassigning] = useState(false);
   const [bidOf, setBidOf] = useState<PoolEntry | null>(null);
-  const allBid = a.pool.length > 0 && a.pool.every((p) => p.hasBid);
+  const [marking, setMarking] = useState(false);
+  const able = a.pool.filter((p) => !p.noWin);
+  const allBid = able.length > 0 && able.every((p) => p.hasBid);
   const msLeft = Date.parse(a.deadline) - Date.now();
   const sortedPool = useMemo(
-    () => [...a.pool].sort((x, y) => (x.bid ?? Infinity) - (y.bid ?? Infinity) || Number(y.hasBid) - Number(x.hasBid)),
+    () =>
+      [...a.pool].sort(
+        (x, y) => Number(x.noWin) - Number(y.noWin) || (x.bid ?? Infinity) - (y.bid ?? Infinity) || Number(y.hasBid) - Number(x.hasBid),
+      ),
     [a.pool],
   );
+  const unmark = (p: PoolEntry) =>
+    confirm(`לבטל את הסימון של ${p.name}? הוא יוכל להציע, וההצעה האוטומטית שלו תיכנס אם הגדיר כזו.`) &&
+    void run(
+      `unmark-${p.userId}`,
+      async () => {
+        await api('PUT', `/api/admin/auctions/${a.id}/pool/${p.userId}`, { noWin: false });
+        await onChange();
+      },
+      'הסימון בוטל',
+    );
 
   const act = (key: string, path: string, body: unknown, msg: string) =>
     run(
@@ -364,7 +420,8 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
 
       {a.status === 'open' ? (
         <p className="text-sm">
-          הצעה נמוכה: <b>{a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · הגישו {a.bidCount} מתוך {a.pool.length} · מועד אחרון {fmtDateTime(a.deadline)}
+          הצעה נמוכה: <b>{a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · הגישו {a.bidCount} מתוך {able.length}
+          {a.pool.length > able.length && ` (ועוד ${a.pool.length - able.length} שלא יכולים לזכות)`} · מועד אחרון {fmtDateTime(a.deadline)}
         </p>
       ) : a.status !== 'cancelled' ? (
         <p className="text-sm">
@@ -396,9 +453,9 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
         <summary className="cursor-pointer text-gray-600">פוטנציאל ({a.pool.length})</summary>
         <ul className="mt-2 grid gap-1 sm:grid-cols-2">
           {sortedPool.map((p) => (
-            <li key={p.userId} className="flex items-center gap-2">
-              <span className={p.hasBid ? 'text-emerald-600' : 'text-gray-300'}>{p.hasBid ? '✓' : '○'}</span>
-              <span>{p.name}</span>
+            <li key={p.userId} className="flex flex-wrap items-center gap-2">
+              <span className={p.hasBid ? 'text-emerald-600' : 'text-gray-300'}>{p.noWin ? '–' : p.hasBid ? '✓' : '○'}</span>
+              <span className={p.noWin ? 'text-gray-500' : ''}>{p.name}</span>
               {p.bid !== null && (
                 <span className="rounded-md bg-white px-1.5 text-xs font-semibold text-gray-700">
                   {fmtNum(p.bid)}
@@ -411,11 +468,26 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
                 </button>
               )}
               {p.exemptOk && <Badge tone="amber">פטור, צורף באישור</Badge>}
+              {p.noWin && <Badge>לא יכול לזכות</Badge>}
+              {p.noWin && (p.noWinNote || p.noWinByName) && (
+                <span className="text-xs text-gray-500">{[p.noWinNote, p.noWinByName && `סימן: ${p.noWinByName}`].filter(Boolean).join(' · ')}</span>
+              )}
+              {a.status === 'open' && p.noWin && (
+                <button type="button" className="text-xs text-emerald-700 underline" disabled={busy === `unmark-${p.userId}`} onClick={() => unmark(p)}>
+                  ביטול הסימון
+                </button>
+              )}
               {p.userId === a.winnerId && <span className="text-xs text-emerald-700">זוכה</span>}
             </li>
           ))}
         </ul>
+        {a.status === 'open' && (
+          <button type="button" className="mt-2 text-sm text-emerald-700 underline" onClick={() => setMarking(true)}>
+            סימון מי שלא יכול לזכות
+          </button>
+        )}
       </details>
+      {marking && <NoWinDialog a={a} onClose={() => setMarking(false)} onSaved={onChange} />}
       {a.bidChanges.length > 0 && (
         <details className="rounded-xl bg-amber-50 px-3 py-2 text-sm">
           <summary className="cursor-pointer text-amber-800">שינויים שהצוות עשה בהצעות ({a.bidChanges.length})</summary>
@@ -458,7 +530,7 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
             <Button
               kind="secondary"
               disabled={!allBid}
-              title={allBid ? '' : 'אפשר לסגור מוקדם רק אחרי שכולם הגישו'}
+              title={allBid ? '' : 'אפשר לסגור מוקדם רק אחרי שכל מי שיכול לזכות הגיש'}
               busy={busy === 'close'}
               onClick={() => confirm('לסגור את המכרז עכשיו?') && void act('close', `/api/admin/auctions/${a.id}/close`, undefined, 'המכרז נסגר')}
             >
@@ -508,6 +580,60 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
   );
 }
 
+/** Mark someone in an open auction's pool as unable to win it. */
+function NoWinDialog({ a, onClose, onSaved }: { a: AdminAuction; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [userId, setUserId] = useState('');
+  const [note, setNote] = useState('');
+  const { busy, run } = useAction();
+  const able = a.pool.filter((p) => !p.noWin);
+  const chosen = able.find((p) => String(p.userId) === userId);
+  const options = able.map((p) => ({ value: p.userId, label: `${p.name}${p.bid !== null ? ` · הציע ${fmtNum(p.bid)}` : ''}` }));
+  const lastOne = able.length <= 1;
+  return (
+    <Modal title="סימון: לא יכול לזכות" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-gray-600">
+          מי שמסומן נשאר בפוטנציאל ומשלם את חלקו לזוכה כשהמכרז נסגר. הוא לא יכול להציע, לא עולה בהגרלה אם אין הצעות, ולא יכול לקבל את
+          התורנות בהעברה. הוא יראה באתר שסומן, בלי הסיבה.
+        </p>
+        <Field label="מי">
+          <Select value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="בחירה" options={options} />
+        </Field>
+        <Field label="סיבה (רשות, רק הצוות רואה)">
+          <Input value={note} maxLength={300} placeholder="למשל: אילוץ אישי, דד-ליין קרוב" onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        {chosen && chosen.bid !== null && (
+          <p className="text-sm text-amber-700">ההצעה שלו ({fmtNum(chosen.bid)}) תימחק, והמחיקה תירשם בשינויים שהצוות עשה בהצעות.</p>
+        )}
+        {lastOne && <ErrorBox error="צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות" />}
+        <div className="flex gap-2">
+          <Button
+            busy={busy === 'mark'}
+            disabled={!chosen || lastOne}
+            onClick={() =>
+              chosen &&
+              void run(
+                'mark',
+                async () => {
+                  await api('PUT', `/api/admin/auctions/${a.id}/pool/${chosen.userId}`, { noWin: true, note });
+                  await onSaved();
+                  onClose();
+                },
+                'הסימון נשמר',
+              )
+            }
+          >
+            סימון
+          </Button>
+          <Button kind="ghost" onClick={onClose}>
+            ביטול
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; users: AdminUser[]; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
   const original = useMemo(() => new Set(a.pool.map((p) => p.userId)), [a.pool]);
   const [selected, setSelected] = useState<Set<number>>(() => new Set(a.pool.map((p) => p.userId)));
@@ -524,6 +650,7 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
   const remove = [...original].filter((id) => !selected.has(id));
   const losingBids = a.pool.filter((p) => remove.includes(p.userId) && p.hasBid).length;
   const finalSize = original.size + add.length - remove.length;
+  const finalAble = a.pool.filter((p) => !p.noWin && !remove.includes(p.userId)).length + add.length;
   const addedExempt = people.filter((p) => p.exempt && add.includes(p.id));
   const [allowExempt, setAllowExempt] = useState(false);
 
@@ -537,6 +664,7 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
           {losingBids > 0 && <span className="text-amber-700"> · {losingBids} מהמוסרים כבר הגישו הצעה, והיא תימחק</span>}
         </p>
         {finalSize < 2 && <ErrorBox error="בפוטנציאל צריכים להישאר לפחות שני אנשים" />}
+        {finalSize >= 2 && finalAble < 1 && <ErrorBox error="בפוטנציאל צריך להישאר לפחות מי שיכול לזכות" />}
         <ExemptWarning
           names={addedExempt.map((p) => p.name)}
           confirmed={allowExempt}
@@ -545,7 +673,7 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
         />
         <div className="flex gap-2">
           <Button
-            disabled={finalSize < 2 || (remove.length === 0 && add.length === 0) || (addedExempt.length > 0 && !allowExempt)}
+            disabled={finalSize < 2 || finalAble < 1 || (remove.length === 0 && add.length === 0) || (addedExempt.length > 0 && !allowExempt)}
             busy={busy === 'save'}
             onClick={() =>
               void run(
@@ -632,9 +760,13 @@ function ReassignDialog({
 }) {
   const [userId, setUserId] = useState('');
   const inPool = new Set(a.pool.map((p) => p.userId));
+  const marked = new Set(a.pool.filter((p) => p.noWin).map((p) => p.userId));
   const options = toPeople(users, a.dutyTypeId)
     .filter((p) => p.id !== a.holderId)
-    .map((p) => ({ value: p.id, label: `${p.name}${inPool.has(p.id) ? '' : ' · לא בפוטנציאל'}${p.exempt ? ' · פטור מהסוג' : ''}` }));
+    .map((p) => ({
+      value: p.id,
+      label: `${p.name}${inPool.has(p.id) ? '' : ' · לא בפוטנציאל'}${marked.has(p.id) ? ' · סומן: לא יכול לזכות' : ''}${p.exempt ? ' · פטור מהסוג' : ''}`,
+    }));
   return (
     <Modal title="העברת התורנות" onClose={onClose}>
       <div className="space-y-4">

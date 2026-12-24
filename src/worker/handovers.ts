@@ -37,12 +37,15 @@ const hasStarted = (dutyStart: string | null, now: string) => dutyStart !== null
 const NOT_EXEMPT = (type: string) =>
   `(p.exempt_ok = 1 OR NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ${type} AND e.status = 'approved'))`;
 
-/** Active, in the auction's pool, and not exempt from its duty type (or included despite it). */
+/** In the pool, not marked unable to win this auction, and not exempt from its duty type (or included despite it). */
+const MAY_TAKE = (type: string) => `p.no_win = 0 AND ${NOT_EXEMPT(type)}`;
+
+/** Active, in the auction's pool, not marked unable to win it, and not exempt from its duty type (or included despite it). */
 async function canTake(db: D1Database, auctionId: string, dutyTypeId: number, userId: number): Promise<boolean> {
   const row = await first<{ ok: number }>(
     db,
     `SELECT 1 AS ok FROM auction_pool p JOIN users u ON u.id = p.user_id
-     WHERE p.auction_id = ?1 AND u.id = ?2 AND u.status = 'active' AND ${NOT_EXEMPT('?3')}`,
+     WHERE p.auction_id = ?1 AND u.id = ?2 AND u.status = 'active' AND ${MAY_TAKE('?3')}`,
     auctionId,
     userId,
     dutyTypeId,
@@ -62,14 +65,14 @@ const shibolim = (cents: number) => `${Number(fromCents(cents).toFixed(2))}`;
 
 // ---------------------------------------------------------------- offering
 
-/** People the holder can ask: active pool members who are not exempt from the duty type. */
+/** People the holder can ask: active pool members who may take it (not marked unable to win, not exempt). */
 export async function candidates(db: D1Database, user: UserRow, auctionId: string): Promise<{ id: number; name: string }[]> {
   const a = await loadDuty(db, auctionId);
   if (a.holder_id !== user.id) throw forbidden('התורנות הזו לא אצלך');
   return all(
     db,
     `SELECT u.id, u.full_name AS name FROM auction_pool p JOIN users u ON u.id = p.user_id
-     WHERE p.auction_id = ?1 AND u.status = 'active' AND u.id != ?2 AND ${NOT_EXEMPT('?3')}
+     WHERE p.auction_id = ?1 AND u.status = 'active' AND u.id != ?2 AND ${MAY_TAKE('?3')}
      ORDER BY u.full_name`,
     auctionId,
     user.id,
@@ -376,7 +379,7 @@ export async function myHandovers(db: D1Database, user: UserRow, now: string): P
      WHERE h.status = 'open' AND h.from_user != ?1 AND (a.duty_start IS NULL OR a.duty_start > ?2)
        AND (h.target_user = ?1 OR (h.target_user IS NULL
          AND EXISTS (SELECT 1 FROM auction_pool p JOIN users u ON u.id = p.user_id
-           WHERE p.auction_id = h.auction_id AND p.user_id = ?1 AND ${NOT_EXEMPT('a.duty_type_id')})))
+           WHERE p.auction_id = h.auction_id AND p.user_id = ?1 AND ${MAY_TAKE('a.duty_type_id')})))
      ORDER BY COALESCE(a.duty_start, h.created_at)`,
     user.id,
     now,

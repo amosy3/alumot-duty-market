@@ -319,7 +319,17 @@ const V12: string[] = [
    SELECT auction_id, user_id, amount, source, updated_at, 1 FROM bids ORDER BY updated_at`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+// v13: staff can mark someone in a pool as unable to win that auction (a personal constraint, a deadline at work). They
+// stay in the pool and pay their share, but they cannot bid, are never drawn or forced, and cannot take the duty over.
+// no_win_note is for staff only; no_win_by and no_win_at say who marked them, and when.
+const V13: string[] = [
+  `ALTER TABLE auction_pool ADD COLUMN no_win INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE auction_pool ADD COLUMN no_win_note TEXT`,
+  `ALTER TABLE auction_pool ADD COLUMN no_win_by INTEGER REFERENCES users(id)`,
+  `ALTER TABLE auction_pool ADD COLUMN no_win_at TEXT`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 let ready: Promise<void> | null = null;
 

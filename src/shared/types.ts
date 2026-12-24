@@ -115,6 +115,8 @@ export interface OpenAuctionView {
   mySource: 'manual' | 'auto' | null;
   leading: boolean;
   tied: boolean;
+  /** False when staff marked me unable to win this one: I stay in the pool and pay my share, but cannot bid. */
+  canWin: boolean;
   /** The last change staff made to my bid here, if any. */
   staffChange: { byName: string; reason: string; at: string; newAmount: number | null } | null;
 }
@@ -255,6 +257,12 @@ export interface PoolEntry {
   source: 'manual' | 'auto' | null;
   /** Exempt from the duty type, and put in the pool on purpose. */
   exemptOk: boolean;
+  /** Marked by staff as unable to win this auction: pays a share, but cannot bid, be drawn or take the duty over. */
+  noWin: boolean;
+  /** Why, for staff only; who marked them, and when. Null unless marked. */
+  noWinNote: string | null;
+  noWinByName: string | null;
+  noWinAt: string | null;
 }
 
 export interface AdminAuction {
@@ -298,6 +306,8 @@ export interface CreateAuctionInput {
   poolUserIds: number[];
   /** Staff saw the warning and include people exempt from this duty type anyway. */
   allowExempt?: boolean;
+  /** People in the pool who cannot win this auction: they pay their share, but cannot bid, be drawn or be forced. */
+  noWinUserIds?: number[];
 }
 
 export interface Analytics {

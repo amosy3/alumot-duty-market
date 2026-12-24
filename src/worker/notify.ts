@@ -226,6 +226,8 @@ interface AuctionFacts {
   winner_id: number | null;
   winner_name: string | null;
   pool_size: number;
+  /** JSON list of the people in the pool whom staff marked unable to win. */
+  no_win_ids?: string | null;
 }
 
 type Loaded = { recipients: Recipient[]; contentFor: (r: Recipient) => Content; inline?: InlineImage[] } | { skip: string };
@@ -254,7 +256,8 @@ async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Prom
     db,
     `SELECT a.title, a.description, d.name AS type_name, a.duty_start, a.duty_end, a.deadline, a.status, a.method, a.price_cents,
        COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents, a.note, a.winner_id, w.full_name AS winner_name,
-       (SELECT COUNT(*) FROM auction_pool p WHERE p.auction_id = a.id) AS pool_size
+       (SELECT COUNT(*) FROM auction_pool p WHERE p.auction_id = a.id) AS pool_size,
+       (SELECT json_group_array(p.user_id) FROM auction_pool p WHERE p.auction_id = a.id AND p.no_win = 1) AS no_win_ids
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id
      WHERE a.id = ?`,
     row.auction_id,
@@ -337,7 +340,7 @@ async function loadSwap(db: D1Database, row: OutboxRow, siteUrl: string): Promis
       ? await people(`${select} WHERE u.id = ? AND ${ACTIVE_WITH_EMAIL}`, h.target_user)
       : await people(
           `${select} JOIN auction_pool p ON p.user_id = u.id
-           WHERE p.auction_id = ?1 AND u.id != ?2 AND ${ACTIVE_WITH_EMAIL}
+           WHERE p.auction_id = ?1 AND u.id != ?2 AND ${ACTIVE_WITH_EMAIL} AND p.no_win = 0
              AND (p.exempt_ok = 1 OR NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved'))
            ORDER BY u.id`,
           h.auction_id,
@@ -469,6 +472,24 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
   if (kind === 'open' || kind === 'added') {
     const details = [a.title, `סוג תורנות: ${a.type_name}`, ...timing, `מועד אחרון להצעות: ${fmtWhen(a.deadline)}`];
     if (a.opening_price_cents !== null) details.push(`מחיר פתיחה, והמקסימום להצעה: ${fmtShibolim(a.opening_price_cents)}`);
+    // Someone marked unable to win is told so, and that they will still pay their share: nothing to bid.
+    let barred = false;
+    try {
+      barred = (JSON.parse(a.no_win_ids ?? '[]') as unknown[]).map(Number).includes(r.id);
+    } catch {
+      barred = false;
+    }
+    if (barred)
+      return {
+        subject: kind === 'open' ? `מכרז חדש: ${a.title}` : `נוספת למכרז: ${a.title}`,
+        paragraphs: [
+          hello,
+          [kind === 'open' ? 'נפתח מכרז חדש בבורסת התורנויות, ונכללת בפוטנציאל שלו.' : 'נוספת לפוטנציאל של מכרז פתוח בבורסת התורנויות.'],
+          details,
+          ['אחראי התורנויות סימן שאתה לא יכול לזכות בתורנות הזו, ולכן אין צורך להגיש הצעה. כשהמכרז ייסגר תשלם את חלקך לזוכה, כמו כל השאר בפוטנציאל.'],
+        ],
+        link: site ? { label: 'לאתר', url: site } : null,
+      };
     return {
       subject: kind === 'open' ? `מכרז חדש: ${a.title}` : `נוספת למכרז: ${a.title}`,
       paragraphs: [

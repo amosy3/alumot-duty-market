@@ -203,7 +203,15 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         </div>
       </div>
 
-      {a.staffChange && (
+      {!a.canWin && (
+        <p className="rounded-xl bg-gray-100 px-3 py-2 text-sm text-gray-700">
+          אחראי התורנויות סימן שאתה לא יכול לזכות במכרז הזה, ולכן אי אפשר להציע בו. אתה עדיין בפוטנציאל: כשהמכרז ייסגר תשלם את חלקך לזוכה,
+          כמו כל השאר.
+          {a.staffChange?.newAmount === null && ' ההצעה שהגשת הוסרה.'}
+        </p>
+      )}
+
+      {a.canWin && a.staffChange && (
         <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">
           {a.staffChange.newAmount === null
             ? `ההצעה שלך הוסרה על ידי ${a.staffChange.byName}. אפשר להגיש הצעה חדשה.`
@@ -212,7 +220,7 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         </p>
       )}
 
-      {a.myBid !== null && (
+      {a.canWin && a.myBid !== null && (
         <p className="text-sm">
           {a.tied ? (
             <Badge tone="amber" wrap>
@@ -226,7 +234,7 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         </p>
       )}
 
-      {!closed && (
+      {!closed && a.canWin && (
         <form onSubmit={submit} className="space-y-2">
           <div className="flex gap-2">
             <Input

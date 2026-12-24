@@ -140,6 +140,35 @@ describe('resolveForced', () => {
   });
 });
 
+describe('members marked unable to win', () => {
+  const marked = (userId: number, over: Partial<PoolMember> = {}) => member(userId, { canWin: false, ...over });
+
+  it('their bid does not count, even the lowest, and they still pay a share', () => {
+    const p = [member(1), marked(2), member(3)];
+    const o = resolveClose(p, [{ userId: 2, amount: 1 }, { userId: 3, amount: 6 }], 1000, always(0));
+    expect(o).toMatchObject({ method: 'auction', winnerId: 3, priceCents: 600 });
+    expect(o.transfers.find((t) => t.userId === 2)).toMatchObject({ kind: 'share', amountCents: -300 });
+    expect(sum(o.transfers)).toBe(0);
+  });
+
+  it('with no bids, the draw is only among those who may win', () => {
+    const p = [marked(1), marked(2), member(3), marked(4)];
+    for (const v of [0, 0.3, 0.6, 0.99]) expect(resolveClose(p, [], 1200, always(v))).toMatchObject({ method: 'lottery', winnerId: 3 });
+  });
+
+  it('a pool where nobody may win cannot close', () => {
+    expect(() => resolveClose([marked(1), marked(2)], [], 1000, always(0))).toThrow();
+  });
+
+  it('are never forced, even when bankrupt; a bankrupt who may win is', () => {
+    const since = '2026-10-01T10:00:00.000Z';
+    expect(resolveForced([marked(1, { bankruptSince: since }), member(2), member(3)], 700, always(0))).toBeNull();
+    const o = resolveForced([marked(1, { bankruptSince: since }), member(2, { bankruptSince: '2026-11-01T10:00:00.000Z' }), member(3)], 700, always(0));
+    expect(o).toMatchObject({ method: 'forced', winnerId: 2 });
+    expect(o!.transfers.find((t) => t.userId === 1)?.kind).toBe('share');
+  });
+});
+
 describe('standing', () => {
   const bids = [{ userId: 1, amount: 8 }, { userId: 2, amount: 5 }, { userId: 3, amount: 5 }];
   it('shows the lowest bid and whether I lead', () => {

@@ -193,6 +193,11 @@ route('PUT', '/api/admin/auctions/:id/bids/:user', 'staff', async (c) => {
   await svc.staffSetBid(c.db, c.user, c.params[0], intParam(c, 1), await c.body<{ amount?: unknown; reason?: unknown }>(), c.now);
   return ok;
 });
+// Mark someone in an open auction's pool as unable to win it, or clear the mark: { noWin, note }.
+route('PUT', '/api/admin/auctions/:id/pool/:user', 'staff', async (c) => {
+  await svc.setNoWin(c.db, c.user, c.params[0], intParam(c, 1), await c.body<{ noWin?: unknown; note?: unknown }>(), c.now);
+  return ok;
+});
 route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng), true);
 route(
   'POST',

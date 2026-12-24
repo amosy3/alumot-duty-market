@@ -8,6 +8,8 @@ export interface PoolMember {
   balanceCents: number;
   dutiesCount: number;
   bankruptSince: string | null; // ISO-8601 UTC; compares correctly as a string
+  /** False when staff marked them unable to win this duty: they still pay their share. Left out = true. */
+  canWin?: boolean;
 }
 
 export interface BidEntry {
@@ -30,6 +32,9 @@ export interface Outcome {
 
 export const GRANT_CENTS = 10_000; // landing grant: 100 shibolim
 export const MIN_POOL = 2;
+
+/** The members who may win: everyone but those staff marked unable to. */
+export const ableToWin = (pool: PoolMember[]) => pool.filter((p) => p.canWin !== false);
 
 function pickOne<T>(items: T[], rng: Rng): T {
   const i = Math.min(items.length - 1, Math.floor(rng() * items.length));
@@ -79,11 +84,11 @@ export function splitPayment(priceCents: number, winnerId: number, pool: PoolMem
 
 /**
  * Forced allocation, checked when an auction is published.
- * If anyone in the pool is bankrupt, the longest-bankrupt member is assigned
- * (ties: fewest duties, then random) at the reference price. Otherwise null.
+ * If anyone in the pool who may win is bankrupt, the longest-bankrupt of them is assigned
+ * (ties: fewest duties, then random) at the reference price. Otherwise null. Everyone in the pool pays.
  */
 export function resolveForced(pool: PoolMember[], refPriceCents: number, rng: Rng): Outcome | null {
-  const bankrupt = pool.filter((p) => p.bankruptSince !== null);
+  const bankrupt = ableToWin(pool).filter((p) => p.bankruptSince !== null);
   if (bankrupt.length === 0) return null;
   const earliest = bankrupt.map((p) => p.bankruptSince as string).sort()[0];
   const oldest = bankrupt.filter((p) => p.bankruptSince === earliest);
@@ -99,11 +104,14 @@ export function resolveForced(pool: PoolMember[], refPriceCents: number, rng: Rn
 /**
  * Closing an auction. Lowest bid wins (ties: fewest duties, then random).
  * No bids: a random pool member is assigned at the reference price.
- * Bids from people who are not in the pool are ignored.
+ * Only members who may win count: bids from people outside the pool, or marked unable to win, are ignored, and the
+ * draw is among those who may win. Everyone else in the pool, marked or not, pays an equal share.
  */
 export function resolveClose(pool: PoolMember[], bids: BidEntry[], refPriceCents: number, rng: Rng): Outcome {
   if (pool.length < MIN_POOL) throw new Error('A pool needs at least two members.');
-  const members = new Map(pool.map((p) => [p.userId, p]));
+  const able = ableToWin(pool);
+  if (able.length === 0) throw new Error('Nobody in the pool may win.');
+  const members = new Map(able.map((p) => [p.userId, p]));
   const valid = bids.filter((b) => members.has(b.userId));
   if (valid.length > 0) {
     const lowest = Math.min(...valid.map((b) => b.amount));
@@ -112,7 +120,7 @@ export function resolveClose(pool: PoolMember[], bids: BidEntry[], refPriceCents
     const priceCents = lowest * 100;
     return { method: 'auction', winnerId: winner.userId, priceCents, transfers: splitPayment(priceCents, winner.userId, pool) };
   }
-  const sorted = [...pool].sort((a, b) => a.userId - b.userId);
+  const sorted = [...able].sort((a, b) => a.userId - b.userId);
   const winner = pickOne(sorted, rng);
   return {
     method: 'lottery',
