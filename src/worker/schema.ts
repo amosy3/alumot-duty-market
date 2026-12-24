@@ -329,7 +329,22 @@ const V13: string[] = [
   `ALTER TABLE auction_pool ADD COLUMN no_win_at TEXT`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+// Pool lists each duty manager keeps for themselves (say, "Saturday guard, career staff"), loaded into a new auction's
+// pool in one click. Members are a JSON array of user ids; whoever is no longer active is skipped when a list is used.
+const V14: string[] = [
+  `CREATE TABLE IF NOT EXISTS pool_lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    duty_type_id INTEGER REFERENCES duty_types(id),
+    user_ids TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (owner_id, name)
+  )`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 let ready: Promise<void> | null = null;
 

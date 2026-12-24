@@ -14,6 +14,7 @@ import type {
   Lists,
   Me,
   OpenAuctionView,
+  PoolList,
   PriceHistory,
   RegisterInput,
   Role,
@@ -1382,6 +1383,134 @@ export async function updateDutyType(
     input.active === undefined ? t.active : input.active ? 1 : 0,
     id,
   );
+}
+
+// ---------------------------------------------------------------- pool lists
+
+/** Pools each duty manager saves for themselves. Only the owner sees, changes or deletes them. */
+const MAX_POOL_LISTS = 50;
+const POOL_LIST_NAME_MAX = 60;
+
+interface PoolListRow {
+  id: number;
+  name: string;
+  duty_type_id: number | null;
+  user_ids: string;
+  updated_at: string;
+}
+
+function toPoolList(r: PoolListRow): PoolList {
+  let ids: unknown = [];
+  try {
+    ids = JSON.parse(r.user_ids);
+  } catch {
+    ids = [];
+  }
+  return { id: r.id, name: r.name, dutyTypeId: r.duty_type_id, userIds: idList(ids), updatedAt: r.updated_at };
+}
+
+export async function myPoolLists(db: D1Database, actor: UserRow): Promise<PoolList[]> {
+  const rows = await all<PoolListRow>(
+    db,
+    `SELECT id, name, duty_type_id, user_ids, updated_at FROM pool_lists WHERE owner_id = ? ORDER BY name`,
+    actor.id,
+  );
+  return rows.map(toPoolList);
+}
+
+/** Name, duty type and members, checked. Members are kept only while active: whoever left is dropped on save. */
+async function poolListValues(db: D1Database, input: { name?: unknown; dutyTypeId?: unknown; userIds?: unknown }) {
+  const name = cleanText(input.name, 'שם הרשימה', POOL_LIST_NAME_MAX);
+  let dutyTypeId: number | null = null;
+  if (input.dutyTypeId !== null && input.dutyTypeId !== undefined && input.dutyTypeId !== '') {
+    const id = Number(input.dutyTypeId);
+    if (!Number.isInteger(id) || !(await first(db, `SELECT 1 FROM duty_types WHERE id = ?`, id))) throw bad('סוג התורנות לא נמצא');
+    dutyTypeId = id;
+  }
+  const requested = idList(input.userIds);
+  const active = requested.length
+    ? new Set(
+        (
+          await all<{ id: number }>(
+            db,
+            `SELECT id FROM users WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))`,
+            JSON.stringify(requested),
+          )
+        ).map((r) => r.id),
+      )
+    : new Set<number>();
+  const userIds = requested.filter((id) => active.has(id));
+  if (!userIds.length) throw bad('ברשימה צריך להיות לפחות אדם אחד פעיל');
+  return { name, dutyTypeId, userIds };
+}
+
+const sameName = (e: unknown) => String(e).includes('UNIQUE');
+const NAME_TAKEN = 'כבר יש לך רשימה בשם הזה';
+
+export async function createPoolList(
+  db: D1Database,
+  actor: UserRow,
+  input: { name?: unknown; dutyTypeId?: unknown; userIds?: unknown },
+  now: string,
+): Promise<PoolList> {
+  const v = await poolListValues(db, input);
+  const count = await first<{ n: number }>(db, `SELECT COUNT(*) AS n FROM pool_lists WHERE owner_id = ?`, actor.id);
+  if ((count?.n ?? 0) >= MAX_POOL_LISTS) throw conflict(`אפשר לשמור עד ${MAX_POOL_LISTS} רשימות. כדאי למחוק רשימה שכבר לא בשימוש.`);
+  try {
+    await run(
+      db,
+      `INSERT INTO pool_lists (owner_id, name, duty_type_id, user_ids, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      actor.id,
+      v.name,
+      v.dutyTypeId,
+      JSON.stringify(v.userIds),
+      now,
+      now,
+    );
+  } catch (e) {
+    if (sameName(e)) throw conflict(NAME_TAKEN);
+    throw e;
+  }
+  const row = await first<PoolListRow>(
+    db,
+    `SELECT id, name, duty_type_id, user_ids, updated_at FROM pool_lists WHERE owner_id = ? AND name = ?`,
+    actor.id,
+    v.name,
+  );
+  return toPoolList(row!);
+}
+
+export async function updatePoolList(
+  db: D1Database,
+  actor: UserRow,
+  id: number,
+  input: { name?: unknown; dutyTypeId?: unknown; userIds?: unknown },
+  now: string,
+): Promise<PoolList> {
+  if (!(await first(db, `SELECT 1 FROM pool_lists WHERE id = ? AND owner_id = ?`, id, actor.id))) throw notFound('הרשימה לא נמצאה');
+  const v = await poolListValues(db, input);
+  try {
+    const changed = await run(
+      db,
+      `UPDATE pool_lists SET name = ?, duty_type_id = ?, user_ids = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
+      v.name,
+      v.dutyTypeId,
+      JSON.stringify(v.userIds),
+      now,
+      id,
+      actor.id,
+    );
+    if (changed !== 1) throw notFound('הרשימה לא נמצאה');
+  } catch (e) {
+    if (sameName(e)) throw conflict(NAME_TAKEN);
+    throw e;
+  }
+  return { id, name: v.name, dutyTypeId: v.dutyTypeId, userIds: v.userIds, updatedAt: now };
+}
+
+export async function deletePoolList(db: D1Database, actor: UserRow, id: number): Promise<void> {
+  const changed = await run(db, `DELETE FROM pool_lists WHERE id = ? AND owner_id = ?`, id, actor.id);
+  if (changed !== 1) throw notFound('הרשימה לא נמצאה');
 }
 
 // ---------------------------------------------------------------- analytics

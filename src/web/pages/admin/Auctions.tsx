@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AdminAuction, AdminUser, HandoverView, Lists, Me, PoolEntry } from '../../../shared/types';
+import type { AdminAuction, AdminUser, HandoverView, Lists, Me, PoolEntry, PoolList } from '../../../shared/types';
 import { api } from '../../api';
 import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, toLocalInput } from '../../format';
+import { PoolListsManager, SavedListsBar } from '../../PoolLists';
 import { PriceGraph } from '../../PriceGraph';
-import { type Person, TransferList } from '../../TransferList';
+import { orderOf, type Person, toPeople, TransferList } from '../../TransferList';
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Select, TextArea, useAction, useToast } from '../../ui';
 
 export function AdminAuctions({ me }: { me: Me }) {
@@ -13,21 +14,26 @@ export function AdminAuctions({ me }: { me: Me }) {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'open' | 'closed'>('open');
   const [creating, setCreating] = useState(false);
+  const [poolLists, setPoolLists] = useState<PoolList[]>([]);
+  const [managing, setManaging] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [a, l, u] = await Promise.all([
+      const [a, l, u, p] = await Promise.all([
         api<AdminAuction[]>('GET', '/api/admin/auctions'),
         api<Lists>('GET', '/api/lists'),
         api<AdminUser[]>('GET', '/api/admin/users'),
+        api<PoolList[]>('GET', '/api/admin/pool-lists'),
       ]);
       setAuctions(a);
       setLists(l);
       setUsers(u.filter((x) => x.status === 'active'));
+      setPoolLists(p);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'שגיאה');
     }
   }, []);
+  const reloadPoolLists = useCallback(async () => setPoolLists(await api<PoolList[]>('GET', '/api/admin/pool-lists')), []);
 
   useEffect(() => {
     void load();
@@ -42,11 +48,26 @@ export function AdminAuctions({ me }: { me: Me }) {
 
   return (
     <div className="space-y-5">
-      <PageTitle action={!creating && <Button onClick={() => setCreating(true)}>+ מכרז חדש</Button>}>ניהול מכרזים</PageTitle>
+      <PageTitle
+        action={
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button kind="secondary" onClick={() => setManaging(true)}>
+              רשימות פוטנציאל
+            </Button>
+            {!creating && <Button onClick={() => setCreating(true)}>+ מכרז חדש</Button>}
+          </div>
+        }
+      >
+        ניהול מכרזים
+      </PageTitle>
+      {managing && <PoolListsManager lists={poolLists} users={users} meta={lists} onClose={() => setManaging(false)} onSaved={reloadPoolLists} />}
       {creating && (
         <NewAuction
           lists={lists}
           users={users}
+          poolLists={poolLists}
+          onPoolListsChanged={reloadPoolLists}
+          onManage={() => setManaging(true)}
           onCancel={() => setCreating(false)}
           onCreated={() => {
             setCreating(false);
@@ -66,7 +87,7 @@ export function AdminAuctions({ me }: { me: Me }) {
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {shown.map((a) => (
-            <AuctionCard key={a.id} a={a} me={me} users={users} lists={lists} onChange={load} />
+            <AuctionCard key={a.id} a={a} me={me} users={users} lists={lists} poolLists={poolLists} onPoolListsChanged={reloadPoolLists} onChange={load} />
           ))}
         </div>
       )}
@@ -75,28 +96,6 @@ export function AdminAuctions({ me }: { me: Me }) {
 }
 
 // ------------------------------------------------------------------ participants
-
-/** Active members as rows for the participant picker, with their exemption from this duty type. */
-function toPeople(users: AdminUser[], dutyTypeId: number): Person[] {
-  return users
-    .map((u) => ({
-      id: u.id,
-      name: u.fullName,
-      branch: u.branch,
-      rank: u.rank,
-      serviceStatus: u.serviceStatus,
-      exempt: u.exemptions.some((e) => e.dutyTypeId === dutyTypeId && e.status === 'approved'),
-      bankrupt: u.bankruptSince !== null,
-      note: u.exemptionNote,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'he'));
-}
-
-const orderOf = (lists: Lists) => ({
-  branches: lists.branches.map((x) => x.value),
-  ranks: lists.ranks.map((x) => x.value),
-  statuses: lists.statuses.map((x) => x.value),
-});
 
 /** People exempt from this duty type in the pool: shown by name, included only when staff confirm. */
 function ExemptWarning({ names, confirmed, onConfirm, onRemove }: { names: string[]; confirmed: boolean; onConfirm: (v: boolean) => void; onRemove: () => void }) {
@@ -216,7 +215,23 @@ function EditBid({ a, p, onClose, onSaved }: { a: AdminAuction; p: PoolEntry; on
 
 // ------------------------------------------------------------------ new auction
 
-function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users: AdminUser[]; onCancel: () => void; onCreated: () => void }) {
+function NewAuction({
+  lists,
+  users,
+  poolLists,
+  onPoolListsChanged,
+  onManage,
+  onCancel,
+  onCreated,
+}: {
+  lists: Lists;
+  users: AdminUser[];
+  poolLists: PoolList[];
+  onPoolListsChanged: () => Promise<void>;
+  onManage: () => void;
+  onCancel: () => void;
+  onCreated: () => void;
+}) {
   const toast = useToast();
   const types = lists.dutyTypes.filter((d) => d.active);
   const [dutyTypeId, setDutyTypeId] = useState<number>(types[0]?.id ?? 0);
@@ -321,6 +336,19 @@ function NewAuction({ lists, users, onCancel, onCreated }: { lists: Lists; users
         <p className="text-xs text-gray-500">
           כדי להכניס קבוצה: סננו (למשל ענף ודרגה) ולחצו ״הוספת כל המסוננים״. אפשר לחזור על זה עם סינון אחר, ולהוציא אנשים או קבוצות באותה דרך. מי שפטור מסוג התורנות הזה מסומן בצהוב ולא נכנס בהוספה קבוצתית: אפשר להוסיף אותו בלחיצה עליו, ואז לאשר.
         </p>
+        <SavedListsBar
+          lists={poolLists}
+          types={lists.dutyTypes}
+          dutyTypeId={dutyTypeId}
+          people={people}
+          selected={selected}
+          onLoad={(next) => {
+            setSelected(next);
+            setAllowExempt(false);
+          }}
+          onSaved={onPoolListsChanged}
+          onManage={onManage}
+        />
         <TransferList people={people} selected={selected} onChange={setSelected} order={orderOf(lists)} emptyChosen="לא נבחר אף אחד: כל הזמינים ישתתפו" />
       </div>
       <ExemptWarning
@@ -356,7 +384,23 @@ function whatsappText(a: AdminAuction): string {
     .join('\n');
 }
 
-function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: Me; users: AdminUser[]; lists: Lists; onChange: () => Promise<void> }) {
+function AuctionCard({
+  a,
+  me,
+  users,
+  lists,
+  poolLists,
+  onPoolListsChanged,
+  onChange,
+}: {
+  a: AdminAuction;
+  me: Me;
+  users: AdminUser[];
+  lists: Lists;
+  poolLists: PoolList[];
+  onPoolListsChanged: () => Promise<void>;
+  onChange: () => Promise<void>;
+}) {
   const toast = useToast();
   const { busy, run } = useAction();
   const [editing, setEditing] = useState(false);
@@ -557,7 +601,17 @@ function AuctionCard({ a, me, users, lists, onChange }: { a: AdminAuction; me: M
         )}
       </div>
 
-      {editing && <EditPool a={a} users={users} lists={lists} onClose={() => setEditing(false)} onSaved={onChange} />}
+      {editing && (
+        <EditPool
+          a={a}
+          users={users}
+          lists={lists}
+          poolLists={poolLists}
+          onPoolListsChanged={onPoolListsChanged}
+          onClose={() => setEditing(false)}
+          onSaved={onChange}
+        />
+      )}
       {reassigning && (
         <ReassignDialog
           a={a}
@@ -634,7 +688,23 @@ function NoWinDialog({ a, onClose, onSaved }: { a: AdminAuction; onClose: () => 
   );
 }
 
-function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; users: AdminUser[]; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
+function EditPool({
+  a,
+  users,
+  lists,
+  poolLists,
+  onPoolListsChanged,
+  onClose,
+  onSaved,
+}: {
+  a: AdminAuction;
+  users: AdminUser[];
+  lists: Lists;
+  poolLists: PoolList[];
+  onPoolListsChanged: () => Promise<void>;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
   const original = useMemo(() => new Set(a.pool.map((p) => p.userId)), [a.pool]);
   const [selected, setSelected] = useState<Set<number>>(() => new Set(a.pool.map((p) => p.userId)));
   const { busy, run } = useAction();
@@ -658,6 +728,18 @@ function EditPool({ a, users, lists, onClose, onSaved }: { a: AdminAuction; user
     <Modal title="עריכת פוטנציאל" wide onClose={onClose}>
       <div className="space-y-4">
         <p className="text-sm text-gray-600">מי שמוסר, ההצעה שלו נמחקת. מי שנוסף יכול להציע, וההצעה האוטומטית שלו נכנסת. העריכה לא מפעילה שיבוץ כפוי.</p>
+        <SavedListsBar
+          lists={poolLists}
+          types={lists.dutyTypes}
+          dutyTypeId={a.dutyTypeId}
+          people={people}
+          selected={selected}
+          onLoad={(next) => {
+            setSelected(next);
+            setAllowExempt(false);
+          }}
+          onSaved={onPoolListsChanged}
+        />
         <TransferList people={people} selected={selected} onChange={setSelected} order={orderOf(lists)} />
         <p className="text-sm">
           {add.length} נוספים · {remove.length} מוסרים

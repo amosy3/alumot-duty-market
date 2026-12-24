@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { AdminUser, Lists } from '../shared/types';
 import { Badge, Button, Input, Select } from './ui';
 
 export interface Person {
@@ -13,6 +14,29 @@ export interface Person {
   /** Free-text exemptions the person wrote; shown so staff can judge general exemptions. */
   note: string;
 }
+
+/** Active members as rows for the picker, with their exemption from this duty type (0 = no type: nobody is marked). */
+export function toPeople(users: AdminUser[], dutyTypeId: number): Person[] {
+  return users
+    .map((u) => ({
+      id: u.id,
+      name: u.fullName,
+      branch: u.branch,
+      rank: u.rank,
+      serviceStatus: u.serviceStatus,
+      exempt: u.exemptions.some((e) => e.dutyTypeId === dutyTypeId && e.status === 'approved'),
+      bankrupt: u.bankruptSince !== null,
+      note: u.exemptionNote,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'he'));
+}
+
+/** The settings order of branches, ranks and service statuses, for the filters. */
+export const orderOf = (lists: Lists) => ({
+  branches: lists.branches.map((x) => x.value),
+  ranks: lists.ranks.map((x) => x.value),
+  statuses: lists.statuses.map((x) => x.value),
+});
 
 interface Filters {
   branch: string;

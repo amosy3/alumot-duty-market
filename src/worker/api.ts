@@ -188,6 +188,15 @@ route('PATCH', '/api/admin/duty-types/:id', 'staff', async (c) => {
   return svc.getLists(c.db);
 });
 
+// Pool lists a duty manager keeps for themselves: { name, dutyTypeId, userIds }.
+route('GET', '/api/admin/pool-lists', 'staff', async (c) => svc.myPoolLists(c.db, c.user));
+route('POST', '/api/admin/pool-lists', 'staff', async (c) => svc.createPoolList(c.db, c.user, await c.body(), c.now));
+route('PUT', '/api/admin/pool-lists/:id', 'staff', async (c) => svc.updatePoolList(c.db, c.user, intParam(c), await c.body(), c.now));
+route('DELETE', '/api/admin/pool-lists/:id', 'staff', async (c) => {
+  await svc.deletePoolList(c.db, c.user, intParam(c));
+  return ok;
+});
+
 route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db));
 route('PUT', '/api/admin/auctions/:id/bids/:user', 'staff', async (c) => {
   await svc.staffSetBid(c.db, c.user, c.params[0], intParam(c, 1), await c.body<{ amount?: unknown; reason?: unknown }>(), c.now);

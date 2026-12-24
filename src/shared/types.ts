@@ -294,6 +294,23 @@ export interface AdminAuction {
   note: string | null;
 }
 
+/** A pool a duty manager saved for themselves, to load into a new auction in one click. Only its owner sees it. */
+export interface PoolList {
+  id: number;
+  name: string;
+  /** The duty type it is meant for, listed first when an auction of that type opens; null = any type. */
+  dutyTypeId: number | null;
+  /** As saved; whoever is no longer active is skipped when the list is loaded. */
+  userIds: number[];
+  updatedAt: string;
+}
+
+export interface PoolListInput {
+  name: string;
+  dutyTypeId: number | null;
+  userIds: number[];
+}
+
 export interface CreateAuctionInput {
   dutyTypeId: number;
   title: string;
