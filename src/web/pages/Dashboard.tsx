@@ -158,6 +158,9 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
   const maxBid = Math.min(a.myBid === null ? Infinity : a.myBid - 1, a.openingPrice ?? Infinity);
   const several = a.seats > 1;
   const payers = a.poolSize - a.seats;
+  // Places the bids compete for: the ones nobody bankrupt took at publish.
+  const openPlaces = a.seats - a.forcedSeats;
+  const among = openPlaces === 1 ? 'זוכה' : `בין ${openPlaces} הזוכות`;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -185,6 +188,12 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
           {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
         </div>
         {a.description && <p className="whitespace-pre-line text-sm text-gray-600">{a.description}</p>}
+        {a.forcedSeats > 0 && !a.preassigned && (
+          <p className="text-sm text-gray-600">
+            {a.forcedSeats === 1 ? 'מקום אחד כבר שובץ' : `${a.forcedSeats} מקומות כבר שובצו`} לפושטי רגל, וההצעות מתחרות על{' '}
+            {openPlaces === 1 ? 'המקום הנותר' : `${openPlaces} המקומות הנותרים`}.
+          </p>
+        )}
         <p className="text-xs text-gray-400">
           מועד אחרון: {fmtDateTime(a.deadline)}
           {a.openingPrice !== null && ` · מחיר פתיחה, והמקסימום להצעה: ${fmtNum(a.openingPrice)} שיבולים`}
@@ -195,7 +204,7 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         <div>
           <p className="text-xs text-gray-500">{several ? 'ההצעות הזוכות כרגע' : 'ההצעה הנמוכה כרגע'}</p>
           {several ? (
-            <p className={`font-bold text-emerald-700 ${a.seats > 2 ? 'text-lg' : 'text-2xl'}`}>
+            <p className={`font-bold text-emerald-700 ${openPlaces > 2 ? 'text-lg' : 'text-2xl'}`}>
               {a.winning.length ? a.winning.map((v) => fmtNum(v)).join(' · ') : '—'}
             </p>
           ) : (
@@ -214,7 +223,14 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         </div>
       </div>
 
-      {!a.canWin && (
+      {a.preassigned && (
+        <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          שובצת מראש לאחד המקומות בתורנות הזו, כי היתרה שלך ב-0 ומטה, ולכן אין צורך להציע. בסגירה תקבל אותו סכום כמו שאר המבצעים, ותשתתף כמו
+          כולם בתשלום על המקומות שלהם.
+        </p>
+      )}
+
+      {!a.canWin && !a.preassigned && (
         <p className="rounded-xl bg-gray-100 px-3 py-2 text-sm text-gray-700">
           אחראי התורנויות סימן שאתה לא יכול לזכות במכרז הזה, ולכן אי אפשר להציע בו. אתה עדיין בפוטנציאל: כשהמכרז ייסגר תשלם את חלקך לזוכה,
           כמו כל השאר.
@@ -238,9 +254,9 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
               {several ? 'שוויון על המקום האחרון' : 'שוויון במקום הראשון'}: בשוויון זוכה מי שביצע פחות תורנויות
             </Badge>
           ) : a.leading ? (
-            <Badge tone="green">{several ? `ההצעה שלך בין ${a.seats} הזוכות כרגע` : 'אתה מוביל כרגע'}</Badge>
+            <Badge tone="green">{several ? `ההצעה שלך ${among} כרגע` : 'אתה מוביל כרגע'}</Badge>
           ) : (
-            <Badge>{several ? `ההצעה שלך לא בין ${a.seats} הזוכות כרגע` : 'מישהו הציע פחות ממך'}</Badge>
+            <Badge>{several ? `ההצעה שלך לא ${among} כרגע` : 'מישהו הציע פחות ממך'}</Badge>
           )}
         </p>
       )}
@@ -270,10 +286,10 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
               ? 'אפשר רק להוריד הצעה, לא להעלות.'
               : value !== null && !invalid && payers > 0
                 ? several
-                  ? `אם תזכה, תקבל ${fmtNum(value)} שיבולים. מי שלא זוכה (${payers} אנשים) משלם את הסכומים של כל הזוכים בחלקים שווים.`
+                  ? `אם תזכה, תקבל לפחות ${fmtNum(value)} שיבולים: כל המבצעים מקבלים את הגבוהה מבין ההצעות הזוכות.`
                   : `אם תזכה ב-${fmtNum(value)}, כל אחד מ-${payers} האחרים ישלם כ-${fmtNum(Math.round((value / payers) * 100) / 100)}.`
                 : several
-                  ? `מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. ${a.seats} ההצעות הנמוכות זוכות, וכל זוכה מקבל את ההצעה שלו. אפשר רק להוריד.`
+                  ? 'מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. כל המבצעים יקבלו אותו סכום: הגבוהה מבין ההצעות הזוכות, וכל מבצע גם משתתף, כמו כולם, בתשלום על המקומות של האחרים. אפשר רק להוריד.'
                   : 'מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. אפשר רק להוריד.'}
           </p>
         </form>
@@ -310,15 +326,13 @@ export function ClosedCard({ a }: { a: ClosedAuctionView }) {
             <p className="text-gray-500">
               {a.seatsWanted} זוכים{a.method === 'auction' && ` · ${a.bidCount} הצעות`}
               {a.method === 'forced' && ` · ${METHOD_LABEL.forced}`}
+              {a.seats[0] && ` · כל מבצע קיבל ${fmtNum(a.seats[0].price)} שיבולים`}
             </p>
             <ul className="space-y-0.5">
               {a.seats.map((s) => (
                 <li key={s.seat}>
                   <span className={`font-semibold ${a.status === 'void' ? 'line-through' : ''}`}>{s.winnerName}</span>
-                  <span className="text-gray-500">
-                    {' '}
-                    · {fmtNum(s.price)} שיבולים{s.method !== 'auction' && ` (${SEAT_METHOD_LABEL[s.method]})`}
-                  </span>
+                  {s.method !== 'auction' && <span className="text-gray-500"> ({SEAT_METHOD_LABEL[s.method]})</span>}
                   {a.status === 'closed' && s.holderId !== s.winnerId && (
                     <span className="text-gray-500">
                       {' '}

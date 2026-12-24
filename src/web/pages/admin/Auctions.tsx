@@ -160,10 +160,12 @@ function BankruptWarning({ names, seats }: { names: string[]; seats: number }) {
   if (!names.length) return null;
   return (
     <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
-      יש בפוטנציאל פושט רגל ({names.join(', ')}). לא ייפתח מכרז:{' '}
-      {seats > 1
-        ? 'פושטי הרגל ישובצו מיד, הוותיק קודם, וכל מקום שנשאר יוגרל בין השאר. כולם במחיר הייחוס.'
-        : 'התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר הייחוס.'}
+      יש בפוטנציאל פושט רגל ({names.join(', ')}).{' '}
+      {names.length < seats
+        ? `${names.length === 1 ? 'הוא ישובץ' : 'הם ישובצו'} מראש לאחד המקומות, והמכרז ייפתח על השאר. בסגירה ${names.length === 1 ? 'הוא יקבל' : 'הם יקבלו'} אותו סכום כמו שאר המבצעים.`
+        : seats > 1
+          ? 'לא ייפתח מכרז: כל המקומות ישובצו מיד לפושטי הרגל, הוותיק קודם, במחיר הייחוס.'
+          : 'לא ייפתח מכרז: התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר הייחוס.'}
     </p>
   );
 }
@@ -326,7 +328,7 @@ function NewAuction({
             !seatsValid
               ? 'מספר שלם בין 1 ל-10.'
               : seats > 1
-                ? `${seats} ההצעות הנמוכות זוכות, וכל זוכה מקבל את ההצעה שלו. מי שלא זוכה משלם חלק שווה מהסכום.`
+                ? `${seats} ההצעות הנמוכות זוכות, וכל המבצעים מקבלים את הגבוהה מביניהן. כל אחד בפוטנציאל, גם המבצעים, משלם חלק שווה על כל מקום שאינו שלו.`
                 : 'כמה אנשים צריך לתורנות הזו.'
           }
         >
@@ -443,20 +445,26 @@ function AuctionCard({
   const [reassigning, setReassigning] = useState(false);
   const [bidOf, setBidOf] = useState<PoolEntry | null>(null);
   const [marking, setMarking] = useState(false);
-  const able = a.pool.filter((p) => !p.noWin);
-  const allBid = able.length > 0 && able.every((p) => p.hasBid);
+  // Who still competes: may win and holds no place from publish.
+  const forced = a.pool.filter((p) => p.forced);
+  const able = a.pool.filter((p) => !p.noWin && !p.forced);
+  const allBid = able.every((p) => p.hasBid) && (able.length > 0 || forced.length > 0);
   const several = a.seatsWanted > 1;
   const winningNow = able
     .filter((p) => p.bid !== null)
     .map((p) => p.bid as number)
     .sort((x, y) => x - y)
-    .slice(0, a.seatsWanted);
+    .slice(0, a.seatsWanted - forced.length);
   const winners = new Set(a.seats.map((s) => s.winnerId));
   const msLeft = Date.parse(a.deadline) - Date.now();
   const sortedPool = useMemo(
     () =>
       [...a.pool].sort(
-        (x, y) => Number(x.noWin) - Number(y.noWin) || (x.bid ?? Infinity) - (y.bid ?? Infinity) || Number(y.hasBid) - Number(x.hasBid),
+        (x, y) =>
+          Number(x.noWin) - Number(y.noWin) ||
+          Number(y.forced) - Number(x.forced) ||
+          (x.bid ?? Infinity) - (y.bid ?? Infinity) ||
+          Number(y.hasBid) - Number(x.hasBid),
       ),
     [a.pool],
   );
@@ -510,17 +518,25 @@ function AuctionCard({
           {several ? 'הצעות זוכות כרגע' : 'הצעה נמוכה'}:{' '}
           <b>{several ? (winningNow.length ? winningNow.map((v) => fmtNum(v)).join(' · ') : 'אין') : a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · הגישו{' '}
           {a.bidCount} מתוך {able.length}
-          {a.pool.length > able.length && ` (ועוד ${a.pool.length - able.length} שלא יכולים לזכות)`} · מועד אחרון {fmtDateTime(a.deadline)}
+          {a.pool.length - able.length - forced.length > 0 && ` (ועוד ${a.pool.length - able.length - forced.length} שלא יכולים לזכות)`} · מועד אחרון{' '}
+          {fmtDateTime(a.deadline)}
+          {forced.length > 0 && (
+            <>
+              <br />
+              שובצו מראש (פשיטת רגל): <b>{forced.map((p) => p.name).join(', ')}</b> · ההצעות מתחרות על{' '}
+              {a.seatsWanted - forced.length === 1 ? 'המקום הנותר' : `${a.seatsWanted - forced.length} המקומות הנותרים`}
+            </>
+          )}
         </p>
       ) : a.status !== 'cancelled' && several ? (
         <div className="space-y-1 text-sm">
           <p className="text-gray-600">
-            {a.seats.length} זוכים · {fmtDateTime(a.closedAt)}
+            {a.seats.length} מבצעים · כל אחד קיבל {fmtNum(a.seats[0]?.price)} שיבולים · {fmtDateTime(a.closedAt)}
           </p>
           <ul className="space-y-0.5">
             {a.seats.map((s) => (
               <li key={s.seat}>
-                <b className={a.status === 'void' ? 'line-through' : ''}>{s.winnerName}</b> · {fmtNum(s.price)} שיבולים
+                <b className={a.status === 'void' ? 'line-through' : ''}>{s.winnerName}</b>
                 {s.method !== 'auction' && ` (${SEAT_METHOD_LABEL[s.method]})`}
                 {a.status === 'closed' && s.holderId !== s.winnerId && (
                   <>
@@ -564,7 +580,7 @@ function AuctionCard({
         <ul className="mt-2 grid gap-1 sm:grid-cols-2">
           {sortedPool.map((p) => (
             <li key={p.userId} className="flex flex-wrap items-center gap-2">
-              <span className={p.hasBid ? 'text-emerald-600' : 'text-gray-300'}>{p.noWin ? '–' : p.hasBid ? '✓' : '○'}</span>
+              <span className={p.hasBid || p.forced ? 'text-emerald-600' : 'text-gray-300'}>{p.noWin ? '–' : p.forced ? '★' : p.hasBid ? '✓' : '○'}</span>
               <span className={p.noWin ? 'text-gray-500' : ''}>{p.name}</span>
               {p.bid !== null && (
                 <span className="rounded-md bg-white px-1.5 text-xs font-semibold text-gray-700">
@@ -578,6 +594,7 @@ function AuctionCard({
                 </button>
               )}
               {p.exemptOk && <Badge tone="amber">פטור, צורף באישור</Badge>}
+              {p.forced && <Badge tone="green">שובץ מראש: פשיטת רגל</Badge>}
               {p.noWin && <Badge>לא יכול לזכות</Badge>}
               {p.noWin && (p.noWinNote || p.noWinByName) && (
                 <span className="text-xs text-gray-500">{[p.noWinNote, p.noWinByName && `סימן: ${p.noWinByName}`].filter(Boolean).join(' · ')}</span>
@@ -725,6 +742,7 @@ function NoWinDialog({ a, onClose, onSaved }: { a: AdminAuction; onClose: () => 
         {chosen && chosen.bid !== null && (
           <p className="text-sm text-amber-700">ההצעה שלו ({fmtNum(chosen.bid)}) תימחק, והמחיקה תירשם בשינויים שהצוות עשה בהצעות.</p>
         )}
+        {chosen?.forced && <p className="text-sm text-amber-700">הוא שובץ מראש כי היה בפשיטת רגל. הסימון יחזיר את המקום שלו למכרז.</p>}
         {lastOne && (
           <ErrorBox error={a.seatsWanted > 1 ? `צריך להשאיר בפוטנציאל לפחות ${a.seatsWanted} שיכולים לזכות` : 'צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות'} />
         )}

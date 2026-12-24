@@ -226,6 +226,8 @@ interface AuctionFacts {
   seats: number;
   /** JSON list of the places filled: {s: seat, u: user, n: name, p: price in cents, m: method}. */
   winners_json?: string | null;
+  /** JSON list of who took a place at publish (bankrupt), in order: {u: user, n: name}. */
+  forced_json?: string | null;
   pool_size: number;
   /** JSON list of the people in the pool whom staff marked unable to win. */
   no_win_ids?: string | null;
@@ -261,7 +263,9 @@ async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Prom
        (SELECT json_group_array(json_object('s', s.seat, 'u', s.winner_id, 'n', w.full_name, 'p', s.price_cents, 'm', s.method))
           FROM auction_seats s JOIN users w ON w.id = s.winner_id WHERE s.auction_id = a.id) AS winners_json,
        (SELECT COUNT(*) FROM auction_pool p WHERE p.auction_id = a.id) AS pool_size,
-       (SELECT json_group_array(p.user_id) FROM auction_pool p WHERE p.auction_id = a.id AND p.no_win = 1) AS no_win_ids
+       (SELECT json_group_array(p.user_id) FROM auction_pool p WHERE p.auction_id = a.id AND p.no_win = 1) AS no_win_ids,
+       (SELECT json_group_array(json_object('u', f.user_id, 'n', fu.full_name, 'o', f.forced))
+          FROM auction_pool f JOIN users fu ON fu.id = f.user_id WHERE f.auction_id = a.id AND f.forced > 0) AS forced_json
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id
      WHERE a.id = ?`,
     row.auction_id,
@@ -504,6 +508,25 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
     } catch {
       barred = false;
     }
+    let forced: { u: number; n: string; o: number }[] = [];
+    try {
+      forced = (JSON.parse(a.forced_json ?? '[]') as { u: number; n: string; o: number }[]).sort((x, y) => x.o - y.o);
+    } catch {
+      forced = [];
+    }
+    const sharedRule = 'כל המבצעים מקבלים אותו סכום: הגבוהה מבין ההצעות הזוכות. כל מבצע גם משתתף, כמו כולם בפוטנציאל, בתשלום על המקומות של האחרים.';
+    // Someone bankrupt who took a place at publish has nothing to bid: they are told the place is theirs and how it pays.
+    if (forced.some((f) => f.u === r.id))
+      return {
+        subject: kind === 'open' ? `שובצת מראש: ${a.title}` : `נוספת למכרז: ${a.title}`,
+        paragraphs: [
+          hello,
+          ['נפתח מכרז חדש בבורסת התורנויות, ושובצת מראש לאחד המקומות בו, כי היתרה שלך ב-0 ומטה.'],
+          details,
+          [`אין צורך להגיש הצעה: ${a.seats - forced.length === 1 ? 'המכרז הוא על המקום הנותר' : `המכרז הוא על ${a.seats - forced.length} המקומות הנותרים`}.`, sharedRule],
+        ],
+        link: site ? { label: 'לאתר', url: site } : null,
+      };
     if (barred)
       return {
         subject: kind === 'open' ? `מכרז חדש: ${a.title}` : `נוספת למכרז: ${a.title}`,
@@ -522,11 +545,18 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
         [kind === 'open' ? 'נפתח מכרז חדש בבורסת התורנויות, ונכללת בפוטנציאל שלו.' : 'נוספת לפוטנציאל של מכרז פתוח בבורסת התורנויות.'],
         details,
         ...(a.description ? [[a.description]] : []),
-        [
-          a.seats > 1
-            ? `${a.seats} ההצעות הנמוכות ביותר זוכות. כל זוכה מקבל את ההצעה שלו, ומי שלא זכה משלם חלק שווה מהסכום.`
-            : 'ההצעה הנמוכה ביותר זוכה, והזוכה מקבל את הסכום מכל השאר בפוטנציאל.',
-        ],
+        a.seats > 1
+          ? [
+              ...(forced.length
+                ? [
+                    `${forced.map((f) => f.n).join(', ')} ${forced.length === 1 ? 'שובץ' : 'שובצו'} מראש, כי ${forced.length === 1 ? 'היה' : 'היו'} בפשיטת רגל. ${
+                      a.seats - forced.length === 1 ? 'ההצעה הנמוכה ביותר זוכה במקום הנותר.' : `${a.seats - forced.length} ההצעות הנמוכות ביותר זוכות במקומות הנותרים.`
+                    }`,
+                  ]
+                : [`${a.seats} ההצעות הנמוכות ביותר זוכות.`]),
+              sharedRule,
+            ]
+          : ['ההצעה הנמוכה ביותר זוכה, והזוכה מקבל את הסכום מכל השאר בפוטנציאל.'],
       ],
       link: site ? { label: 'להגשת הצעה', url: site } : null,
     };
@@ -590,46 +620,54 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
   };
 }
 
-/** The closing notice of an auction with several winners: who won which place, how, and who pays. */
+/**
+ * The closing notice of an auction with several winners: who performs, the one price they all get, and the shares.
+ * Every place is paid for by everyone else in the pool, performers too.
+ */
 function closedSeveral(a: AuctionFacts, winners: Winner[], site: string, hello: string[], timing: string[], r: Recipient): Content {
-  const total = winners.reduce((sum, w) => sum + w.priceCents, 0);
-  const payers = Math.max(a.pool_size - winners.length, 1);
+  const price = winners[0].priceCents;
+  const others = Math.max(a.pool_size - 1, 1);
   const forcedRun = a.method === 'forced';
-  const how = (w: Winner) =>
-    w.method === 'forced' ? 'שיבוץ כפוי (פשיטת רגל), במחיר הייחוס' : w.method === 'lottery' ? 'בהגרלה, במחיר הייחוס' : 'עם הצעה';
-  const list = winners.map((w) => `${w.name}: ${fmtShibolim(w.priceCents)} (${how(w)})`);
+  const drawn = winners.some((w) => w.method === 'lottery');
+  const how = (w: Winner) => (w.method === 'forced' ? ' (שובץ: פשיטת רגל)' : w.method === 'lottery' ? ' (בהגרלה)' : '');
+  const list = winners.map((w) => `${w.name}${how(w)}`);
   const short = winners.length < a.seats ? [`אוישו ${winners.length} מתוך ${a.seats} מקומות: לא היו בפוטנציאל מספיק אנשים שיכולים לזכות.`] : [];
+  const priceLine = forcedRun
+    ? `כל מבצע מקבל את מחיר הייחוס: ${fmtShibolim(price)}. לא היה מכרז שיקבע מחיר אחר.`
+    : `כל מבצע מקבל ${fmtShibolim(price)}: ההצעה הגבוהה מבין הזוכות${drawn ? ', או מחיר הייחוס כשהוא גבוה ממנה, כי חלק מהמקומות הוגרלו' : ''}.`;
   const mine = winners.find((w) => w.id === r.id);
   if (mine) {
     const outcome =
       mine.method === 'forced'
-        ? `שובצת לאחד המקומות בלי מכרז, כי היית בפשיטת רגל. המחיר הוא מחיר הייחוס: ${fmtShibolim(mine.priceCents)}.`
+        ? forcedRun
+          ? 'שובצת לאחד המקומות בלי מכרז, כי היית בפשיטת רגל.'
+          : 'שובצת מראש לאחד המקומות, כי היית בפשיטת רגל, ואתה מקבל כמו כל המבצעים.'
         : mine.method === 'lottery'
-          ? forcedRun
-            ? `בפוטנציאל היה מי שפושט רגל, ולכן לא נפתח מכרז. עלית בהגרלה על אחד המקומות, במחיר הייחוס: ${fmtShibolim(mine.priceCents)}.`
-            : `לא הוגשו מספיק הצעות לכל המקומות, ועלית בהגרלה על אחד מהם, במחיר הייחוס: ${fmtShibolim(mine.priceCents)}.`
-          : `זכית באחד מ-${a.seats} המקומות בתורנות, עם הצעה של ${fmtShibolim(mine.priceCents)}.`;
+          ? 'לא הוגשו מספיק הצעות לכל המקומות, ועלית בהגרלה על אחד מהם.'
+          : `זכית באחד מ-${a.seats} המקומות בתורנות.`;
+    const myShare = Math.round(((winners.length - 1) * price) / others);
     return {
       subject: mine.method === 'forced' ? `שובצת: ${a.title}` : `זכית: ${a.title}`,
       paragraphs: [
         hello,
         [a.title, outcome, ...timing],
-        ['כל הזוכים:', ...list, ...short],
-        [`הסכום שלך נכנס ליתרה שלך. ${payers} האנשים בפוטנציאל שלא זכו משלמים את הסכומים של כל הזוכים, בחלקים שווים.`],
+        ['המבצעים:', ...list, ...short],
+        [priceLine, `גם אתה משתתף, כמו כולם בפוטנציאל, בתשלום על המקומות של שאר המבצעים: כ-${fmtShibolim(myShare)}.`],
       ],
       link: site ? { label: 'היתרה שלך באתר', url: site } : null,
     };
   }
+  const share = Math.round((winners.length * price) / others);
   return {
     subject: forcedRun ? `שיבוץ כפוי: ${a.title}` : `המכרז נסגר: ${a.title}`,
     paragraphs: [
       hello,
       [
-        forcedRun ? `התורנות ${a.title} שובצה בלי מכרז, כי בפוטנציאל היה מי שפושט רגל.` : `המכרז על ${a.title} נסגר, עם ${a.seats} זוכים.`,
+        forcedRun ? `התורנות ${a.title} שובצה בלי מכרז, כי בפוטנציאל היו פושטי רגל.` : `המכרז על ${a.title} נסגר, עם ${a.seats} זוכים.`,
         ...timing,
       ],
-      ['הזוכים:', ...list, ...short],
-      [`כל זוכה מקבל את הסכום שלו, ו-${payers} האנשים בפוטנציאל שלא זכו משלמים את סך כל הסכומים בחלקים שווים: כ-${fmtShibolim(Math.round(total / payers))} לאחד.`],
+      ['המבצעים:', ...list, ...short],
+      [priceLine, `כל אחד בפוטנציאל משלם חלק שווה על כל מקום שאינו שלו. החלק שלך: כ-${fmtShibolim(share)}.`],
     ],
     link: site ? { label: 'היתרה והפירוט שלך באתר', url: site } : null,
   };

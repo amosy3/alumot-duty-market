@@ -27,7 +27,7 @@ export async function loadPriceHistory(db: D1Database, auctionId: string): Promi
     ? []
     : await all<{ price_cents: number }>(
         db,
-        `SELECT price_cents FROM auction_seats WHERE auction_id = ? AND method = 'auction' ORDER BY price_cents, seat`,
+        `SELECT DISTINCT price_cents FROM auction_seats WHERE auction_id = ? AND method = 'auction' ORDER BY price_cents`,
         auctionId,
       );
   const events = await all<{ user_id: number; amount: number | null; created_at: string; partial: number }>(

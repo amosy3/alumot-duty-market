@@ -6,8 +6,9 @@ import {
   resolveClose,
   resolveForced,
   seededRng,
+  resolvePublish,
   splitPayment,
-  splitPayments,
+  splitShared,
   standing,
   type PoolMember,
 } from '../src/worker/engine';
@@ -189,21 +190,25 @@ describe('standing', () => {
 });
 
 describe('several winners', () => {
-  it('the lowest bids win, each gets their own bid, and only those who did not win pay', () => {
+  it('the lowest bids win, everyone gets the highest of them, and each place is paid by everyone else', () => {
     const p = pool(6);
     const o = resolveClose(p, [{ userId: 2, amount: 9 }, { userId: 4, amount: 3 }, { userId: 5, amount: 7 }], 1000, always(0), 2);
     expect(o.method).toBe('auction');
     expect(o.seats).toEqual([
-      { userId: 4, priceCents: 300, method: 'auction' },
+      { userId: 4, priceCents: 700, method: 'auction' },
       { userId: 5, priceCents: 700, method: 'auction' },
     ]);
-    expect(o.transfers.filter((t) => t.kind === 'win')).toEqual([
-      { userId: 4, amountCents: 300, kind: 'win' },
+    // 14 in all, over the 5 others of each place: performers pay 7/5 for the other place, the rest 14/5.
+    expect(o.transfers).toEqual([
+      { userId: 4, amountCents: 700, kind: 'win' },
       { userId: 5, amountCents: 700, kind: 'win' },
+      { userId: 1, amountCents: -280, kind: 'share' },
+      { userId: 2, amountCents: -280, kind: 'share' },
+      { userId: 3, amountCents: -280, kind: 'share' },
+      { userId: 4, amountCents: -140, kind: 'share' },
+      { userId: 5, amountCents: -140, kind: 'share' },
+      { userId: 6, amountCents: -280, kind: 'share' },
     ]);
-    const payers = o.transfers.filter((t) => t.kind === 'share');
-    expect(payers.map((t) => t.userId).sort()).toEqual([1, 2, 3, 6]);
-    expect(payers.every((t) => t.amountCents === -250)).toBe(true);
     expect(sum(o.transfers)).toBe(0);
   });
 
@@ -211,52 +216,109 @@ describe('several winners', () => {
     const p = [member(1, { dutiesCount: 3 }), member(2, { dutiesCount: 1 }), member(3), member(4), member(5)];
     const o = resolveClose(p, [{ userId: 3, amount: 2 }, { userId: 1, amount: 6 }, { userId: 2, amount: 6 }], 1000, always(0), 2);
     expect(o.seats.map((s) => s.userId)).toEqual([3, 2]);
+    expect(o.seats.every((s) => s.priceCents === 600)).toBe(true);
   });
 
-  it('places without a bid are drawn at the reference price; with no bids at all, every place is', () => {
+  it('places without a bid are drawn; then everyone gets the reference price if it is higher than the winning bids', () => {
     const one = resolveClose(pool(5), [{ userId: 2, amount: 4 }], 1100, always(0), 3);
     expect(one.method).toBe('auction');
     expect(one.seats).toEqual([
-      { userId: 2, priceCents: 400, method: 'auction' },
+      { userId: 2, priceCents: 1100, method: 'auction' },
       { userId: 1, priceCents: 1100, method: 'lottery' },
       { userId: 3, priceCents: 1100, method: 'lottery' },
     ]);
+    // A winning bid above the reference price sets the price for the drawn place too.
+    const high = resolveClose(pool(5), [{ userId: 2, amount: 15 }], 1100, always(0), 2);
+    expect(high.seats.map((s) => [s.userId, s.priceCents, s.method])).toEqual([
+      [2, 1500, 'auction'],
+      [1, 1500, 'lottery'],
+    ]);
     const none = resolveClose(pool(4), [], 1100, always(0.99), 2);
     expect(none.method).toBe('lottery');
-    expect(none.seats.map((s) => s.userId)).toEqual([4, 3]);
+    expect(none.seats.map((s) => [s.userId, s.priceCents])).toEqual([
+      [4, 1100],
+      [3, 1100],
+    ]);
     expect(sum(none.transfers)).toBe(0);
   });
 
-  it('never fills more places than leave someone to pay, or than may win', () => {
+  it('never fills more places than leave someone who does not perform, or than may win', () => {
     expect(resolveClose(pool(3), [], 500, always(0), 3).seats).toHaveLength(2);
     const marked = [member(1), member(2, { canWin: false }), member(3, { canWin: false }), member(4)];
     const o = resolveClose(marked, [{ userId: 2, amount: 0 }], 500, always(0), 3);
     expect(o.seats.map((s) => s.userId).sort()).toEqual([1, 4]);
-    expect(o.transfers.filter((t) => t.kind === 'share').map((t) => t.userId).sort()).toEqual([2, 3]);
+    // Everyone pays for the places that are not theirs: 1000 over three each, the two extra cents to the lowest ids.
+    expect(o.transfers.filter((t) => t.kind === 'share')).toEqual([
+      { userId: 1, amountCents: -167, kind: 'share' },
+      { userId: 2, amountCents: -334, kind: 'share' },
+      { userId: 3, amountCents: -333, kind: 'share' },
+      { userId: 4, amountCents: -166, kind: 'share' },
+    ]);
   });
 
-  it('bankrupt members take the places first, oldest first; places left are drawn among the rest', () => {
+  it('publishing: the bankrupt take places, oldest first; if they fill them all there is no auction, at the reference price', () => {
     const p = [member(1), member(2, { bankruptSince: '2026-11-05T00:00:00.000Z' }), member(3), member(4, { bankruptSince: '2026-11-01T00:00:00.000Z' }), member(5)];
-    const two = resolveForced(p, 800, always(0), 2)!;
-    expect(two.method).toBe('forced');
-    expect(two.seats).toEqual([
+    const two = resolvePublish(p, 800, always(0), 2);
+    expect(two.forced).toEqual([]);
+    expect(two.outcome?.method).toBe('forced');
+    expect(two.outcome?.seats).toEqual([
       { userId: 4, priceCents: 800, method: 'forced' },
       { userId: 2, priceCents: 800, method: 'forced' },
     ]);
-    const three = resolveForced(p, 800, always(0), 3)!;
-    expect(three.seats.map((s) => [s.userId, s.method])).toEqual([[4, 'forced'], [2, 'forced'], [1, 'lottery']]);
-    expect(resolveForced(p, 800, always(0), 1)!.seats.map((s) => s.userId)).toEqual([4]);
-    expect(sum(three.transfers)).toBe(0);
-    expect(three.transfers.filter((t) => t.kind === 'share').map((t) => t.userId).sort()).toEqual([3, 5]);
+    expect(sum(two.outcome!.transfers)).toBe(0);
+    expect(resolvePublish(p, 800, always(0), 1).outcome?.seats.map((s) => s.userId)).toEqual([4]);
+    // Three places, two bankrupt: they take two now, and the auction is for the third.
+    expect(resolvePublish(p, 800, always(0), 3)).toEqual({ outcome: null, forced: [4, 2] });
+    expect(resolvePublish(pool(5), 800, always(0), 3)).toEqual({ outcome: null, forced: [] });
   });
 
-  it('splits the total of every winner, extra cents to the highest balances', () => {
-    const p = [member(1), member(2, { balanceCents: 50_000 }), member(3), member(4, { balanceCents: 1 })];
-    const t = splitPayments([{ userId: 1, priceCents: 500, method: 'auction' }], p); // 500 / 3 = 166 rem 2
-    expect(t.find((x) => x.userId === 2)?.amountCents).toBe(-167);
-    expect(t.find((x) => x.userId === 3)?.amountCents).toBe(-167);
-    expect(t.find((x) => x.userId === 4)?.amountCents).toBe(-166);
-    expect(() => splitPayments([{ userId: 1, priceCents: 1, method: 'auction' }, { userId: 2, priceCents: 1, method: 'auction' }], [member(1), member(2)])).toThrow();
+  it('closing with places taken at publish: the bankrupt get the same price as the winners, set by the bids', () => {
+    const p = [member(1), member(2, { forcedRank: 2 }), member(3), member(4, { forcedRank: 1 }), member(5)];
+    const o = resolveClose(p, [{ userId: 1, amount: 9 }, { userId: 3, amount: 6 }, { userId: 5, amount: 12 }, { userId: 2, amount: 1 }], 800, always(0), 3);
+    expect(o.method).toBe('auction');
+    expect(o.seats).toEqual([
+      { userId: 4, priceCents: 600, method: 'forced' },
+      { userId: 2, priceCents: 600, method: 'forced' },
+      { userId: 3, priceCents: 600, method: 'auction' },
+    ]);
+    // 18 in all over four others: performers pay 12/4, the two others 18/4.
+    expect(o.transfers.filter((t) => t.kind === 'share').map((t) => [t.userId, t.amountCents])).toEqual([
+      [1, -450],
+      [2, -300],
+      [3, -300],
+      [4, -300],
+      [5, -450],
+    ]);
+    // No bids: the open place is drawn, and everyone gets the reference price.
+    const drawn = resolveClose(p, [], 800, always(0), 3);
+    expect(drawn.seats.map((s) => [s.userId, s.priceCents, s.method])).toEqual([
+      [4, 800, 'forced'],
+      [2, 800, 'forced'],
+      [1, 800, 'lottery'],
+    ]);
+    // Everyone else left: the bankrupt keep their places at the reference price.
+    const alone = resolveClose([member(2, { forcedRank: 1 }), member(5, { canWin: false })], [], 800, always(0), 2);
+    expect(alone.method).toBe('forced');
+    expect(alone.seats).toEqual([{ userId: 2, priceCents: 800, method: 'forced' }]);
+  });
+
+  it('splitShared: one winner is splitPayment; extra cents go to the highest balances whose share had a fraction', () => {
+    const p = [member(1, { balanceCents: 1 }), member(2, { balanceCents: 50_000 }), member(3, { balanceCents: 9_000 }), member(4, { balanceCents: 100 })];
+    expect(splitShared([{ userId: 1, priceCents: 500, method: 'auction' }], p)).toEqual(splitPayment(500, 1, p));
+    const t = splitShared(
+      [
+        { userId: 1, priceCents: 500, method: 'auction' },
+        { userId: 2, priceCents: 500, method: 'auction' },
+      ],
+      p,
+    );
+    expect(t.filter((x) => x.kind === 'share').map((x) => [x.userId, x.amountCents])).toEqual([
+      [2, -167],
+      [3, -334],
+      [4, -333],
+      [1, -166],
+    ]);
+    expect(sum(t)).toBe(0);
   });
 
   it('one place behaves exactly as before', () => {

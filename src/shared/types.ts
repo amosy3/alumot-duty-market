@@ -112,8 +112,12 @@ export interface OpenAuctionView {
   bidCount: number;
   /** How many winners this auction has. */
   seats: number;
+  /** Places taken at publish by bankrupt members: the bids compete for the rest. */
+  forcedSeats: number;
+  /** I took one of those places: I do not bid, and at closing I am paid like every other performer. */
+  preassigned: boolean;
   lowest: number | null;
-  /** The bids that would win now, lowest first: up to `seats` of them. */
+  /** The bids that would win now, lowest first: one for each place nobody took at publish. */
   winning: number[];
   myBid: number | null;
   mySource: 'manual' | 'auto' | null;
@@ -284,6 +288,8 @@ export interface PoolEntry {
   noWinNote: string | null;
   noWinByName: string | null;
   noWinAt: string | null;
+  /** Took a place at publish because they were bankrupt: no bid, paid at closing like every performer. */
+  forced: boolean;
 }
 
 export interface AdminAuction {

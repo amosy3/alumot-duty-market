@@ -45,7 +45,7 @@ export const METHOD_LABEL: Record<Method, string> = {
 /** How one place of an auction with several winners was filled. */
 export const SEAT_METHOD_LABEL: Record<Method, string> = {
   auction: 'הצעה',
-  forced: 'שיבוץ כפוי',
+  forced: 'שובץ: פשיטת רגל',
   lottery: 'הגרלה',
 };
 

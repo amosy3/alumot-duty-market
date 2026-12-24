@@ -369,7 +369,12 @@ const V15: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS handovers_one_open ON handovers(auction_id, seat) WHERE status = 'open'`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15];
+// v16: someone bankrupt in the pool of an auction with places left takes a place when it is published, and the auction
+// is for the rest: forced is their order (1 first; 0 = no place yet). They do not bid, and at closing they are paid
+// like every other performer.
+const V16: string[] = [`ALTER TABLE auction_pool ADD COLUMN forced INTEGER NOT NULL DEFAULT 0`];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16];
 
 let ready: Promise<void> | null = null;
 
