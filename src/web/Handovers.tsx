@@ -23,7 +23,8 @@ export function OfferModal({ duty, balance, onClose, onDone }: { duty: ClosedAuc
       .catch((e) => setLoadError(e instanceof Error ? e.message : 'שגיאה'));
   }, [duty.id]);
 
-  const price = duty.price ?? 0;
+  // The price of the place I hold: with several winners, each place has its own.
+  const price = duty.seats.find((s) => s.seat === duty.mySeat)?.price ?? 0;
   const maxBonus = Math.max(0, Math.floor(balance - price));
   const b = bonus === '' ? 0 : Number(bonus);
   const bonusBad = !Number.isInteger(b) || b < 0 || b > maxBonus;

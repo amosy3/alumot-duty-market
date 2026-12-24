@@ -174,7 +174,7 @@ describe('duty handovers', () => {
 
     expect(await balances(DANA, taker, other)).toEqual([96, 118, 93]);
     const a = await auction(x);
-    expect(a).toMatchObject({ winnerId: ids[DANA], holderId: ids[taker] });
+    expect(a.seats).toMatchObject([{ seat: 1, winnerId: ids[DANA], holderId: ids[taker] }]);
     expect(a.handovers).toHaveLength(1);
     expect(a.handovers[0]).toMatchObject({ status: 'done', fromId: ids[DANA], toId: ids[taker], price: 21, bonus: 4 });
     expect((await dash(taker)).myDuties.map((m) => m.id)).toEqual([x]);
@@ -214,7 +214,7 @@ describe('duty handovers', () => {
     const again = await offer(taker, { auctionId: x, targetUserId: ids[other] });
     expect((await call(other, 'POST', `/api/handovers/${again.data.id}/accept`)).status).toBe(200);
     expect(await balances(DANA, taker, other)).toEqual([96, 97, 114]);
-    expect((await auction(x)).holderId).toBe(ids[other]);
+    expect((await auction(x)).seats[0].holderId).toBe(ids[other]);
   });
 
   it('staff can undo the latest handover, one at a time back to the winner', async () => {
@@ -225,14 +225,14 @@ describe('duty handovers', () => {
     expect((await call(DANA, 'POST', `/api/admin/handovers/${latest.id}/undo`)).status).toBe(403);
 
     expect((await call(ADMIN, 'POST', `/api/admin/handovers/${latest.id}/undo`)).status).toBe(200);
-    expect((await auction(x)).holderId).toBe(ids[taker]);
+    expect((await auction(x)).seats[0].holderId).toBe(ids[taker]);
     expect(await balances(taker, other)).toEqual([118, 93]);
     expect(recipients()).toEqual([other, taker].sort());
     expect(sentTo()[other].subject).toBe('העברת התורנות בוטלה: שמירת שבת');
     expect((await call(ADMIN, 'POST', `/api/admin/handovers/${latest.id}/undo`)).status).toBe(409);
 
     expect((await call(ADMIN, 'POST', `/api/admin/handovers/${first.id}/undo`)).status).toBe(200);
-    expect((await auction(x)).holderId).toBe(ids[DANA]);
+    expect((await auction(x)).seats[0].holderId).toBe(ids[DANA]);
     expect(await balances(DANA, YOSSI, NOA)).toEqual([121, 93, 93]);
     const net = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM (SELECT user_id FROM ledger WHERE kind IN ('handover', 'bonus') GROUP BY user_id HAVING SUM(amount_cents) != 0)`,
@@ -248,7 +248,7 @@ describe('duty handovers', () => {
     expect((await call(ADMIN, 'POST', `/api/admin/auctions/${x}/reassign`, { userId: 9999 })).status).toBe(400);
     expect((await call(ADMIN, 'POST', `/api/admin/auctions/${x}/reassign`, { userId: ids[RON] })).status).toBe(200);
 
-    expect((await auction(x)).holderId).toBe(ids[RON]);
+    expect((await auction(x)).seats[0].holderId).toBe(ids[RON]);
     expect(await balances(DANA, RON)).toEqual([100, 121]);
     expect((await dash(DANA)).handovers.mine).toHaveLength(0);
     expect((await dash(YOSSI)).handovers.forMe).toHaveLength(0);
@@ -286,7 +286,7 @@ describe('duty handovers', () => {
     expect(r.status).toBe(200);
     expect((await call(ADMIN, 'POST', `/api/admin/users/${ids[NOA]}/adjust`, { amount: -50, note: 'תיקון' })).status).toBe(200);
     expect((await call(YOSSI, 'POST', `/api/handovers/${r.data.id}/accept`)).status).toBe(409);
-    expect((await auction(z)).holderId).toBe(ids[NOA]);
+    expect((await auction(z)).seats[0].holderId).toBe(ids[NOA]);
 
     expect((await call(NOA, 'POST', `/api/handovers/${r.data.id}/cancel`)).status).toBe(200);
     const fair = await offer(NOA, { auctionId: z, bonus: 50 });

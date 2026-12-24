@@ -169,7 +169,7 @@ describe('the price over time', () => {
     // While it runs: staff only.
     expect((await prices(DANA, id)).status).toBe(403);
     const live = (await prices(OFFICER, id)).data;
-    expect(live).toMatchObject({ closedAt: null, finalPrice: null, partial: false });
+    expect(live).toMatchObject({ closedAt: null, finalPrices: [], partial: false });
 
     clock = t0 + 10 * 3600_000 + 60_000;
     await closeDueAuctions(env.DB, iso(clock), seededRng(1));
@@ -182,7 +182,7 @@ describe('the price over time', () => {
       { at: at(4), lowest: 8 },
       { at: at(5), lowest: 9 },
     ]);
-    expect(h.data).toMatchObject({ title: 'גרף', openingPrice: 20, finalPrice: 9, method: 'auction', partial: false });
+    expect(h.data).toMatchObject({ title: 'גרף', openingPrice: 20, finalPrices: [9], method: 'auction', partial: false });
   });
 
   it('marks as partial an auction whose bids came from before every bid was kept', async () => {

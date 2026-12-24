@@ -22,7 +22,7 @@ function scale(max: number) {
 function Chart({ h, width: W, svgRef }: { h: PriceHistory; width: number; svgRef: React.Ref<SVGSVGElement> }) {
   const start = Date.parse(h.openedAt);
   const end = Math.max(Date.parse(h.closedAt ?? new Date().toISOString()), start + 60_000);
-  const { top, step } = scale(Math.max(1, h.openingPrice ?? 0, h.finalPrice ?? 0, ...h.points.map((p) => p.lowest ?? 0)));
+  const { top, step } = scale(Math.max(1, h.openingPrice ?? 0, ...h.finalPrices, ...h.points.map((p) => p.lowest ?? 0)));
   const x = (t: number) => PAD.l + ((t - start) / (end - start)) * (W - PAD.l - PAD.r);
   const y = (v: number) => H - PAD.b - (v / top) * (H - PAD.t - PAD.b);
 
@@ -37,9 +37,22 @@ function Chart({ h, width: W, svgRef }: { h: PriceHistory; width: number; svgRef
   const result =
     h.closedAt === null
       ? `המכרז פתוח · נסגר ${fmtDateTime(h.deadline)}`
-      : h.finalPrice === null
-        ? 'המכרז בוטל'
-        : `מחיר זכייה: ${fmtNum(h.finalPrice)}${h.method && h.method !== 'auction' ? ` (${METHOD_LABEL[h.method]})` : ''}`;
+      : h.finalPrices.length === 0
+        ? h.method && h.method !== 'auction'
+          ? METHOD_LABEL[h.method]
+          : 'המכרז בוטל'
+        : `${h.finalPrices.length > 1 ? 'מחירי זכייה' : 'מחיר זכייה'}: ${h.finalPrices.map(fmtNum).join(', ')}`;
+  // A dot for each winning price. With several, the highest is labelled above its dot and the rest below theirs,
+  // pushed apart when two prices are close.
+  const finals: { v: number; labelY: number }[] = [];
+  let lastBelow = -Infinity;
+  [...new Set(h.finalPrices)]
+    .sort((a, b) => b - a)
+    .forEach((v, i, all) => {
+      if (i === 0 && all.length > 1) return finals.push({ v, labelY: y(v) - 9 });
+      lastBelow = Math.max(y(v) + 16, lastBelow + 14);
+      finals.push({ v, labelY: lastBelow });
+    });
 
   return (
     <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="המחיר לאורך המכרז" fontFamily={FONT} style={{ direction: 'ltr' }}>
@@ -67,14 +80,15 @@ function Chart({ h, width: W, svgRef }: { h: PriceHistory; width: number; svgRef
         </g>
       )}
       <path d={path} fill="none" stroke={C.line} strokeWidth={2.5} strokeLinejoin="round" />
-      {h.closedAt !== null && h.finalPrice !== null && (
-        <g>
-          <circle cx={x(end)} cy={y(h.finalPrice)} r={4.5} fill={C.final} />
-          <text x={x(end) - 8} y={y(h.finalPrice) + 16} textAnchor="end" fontSize={12} fontWeight="bold" fill={C.final}>
-            {fmtNum(h.finalPrice)}
-          </text>
-        </g>
-      )}
+      {h.closedAt !== null &&
+        finals.map((f) => (
+          <g key={f.v}>
+            <circle cx={x(end)} cy={y(f.v)} r={4.5} fill={C.final} />
+            <text x={x(end) - 8} y={f.labelY} textAnchor="end" fontSize={12} fontWeight="bold" fill={C.final}>
+              {fmtNum(f.v)}
+            </text>
+          </g>
+        ))}
       <text x={PAD.l} y={H - 14} textAnchor="start" fontSize={11} fill={C.muted}>
         {fmtDateTime(h.openedAt)}
       </text>

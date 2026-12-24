@@ -77,4 +77,12 @@ it('upgrades a v1 database in place', async () => {
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('ledger_user', 'ledger_auction', 'outbox_pending', 'handovers_one_open') ORDER BY name`)
     .all<{ name: string }>();
   expect(indexes.results.map((r) => r.name)).toEqual(['handovers_one_open', 'ledger_auction', 'ledger_user', 'outbox_pending']);
+  // v15: results moved to places. The old auction's winner and price became its place 1; open auctions have one winner.
+  expect(await db.prepare(`SELECT auction_id, seat, method, winner_id, assignee_id, price_cents FROM auction_seats`).all().then((r) => r.results)).toEqual([
+    { auction_id: 'a1', seat: 1, method: 'auction', winner_id: 1, assignee_id: null, price_cents: 1500 },
+  ]);
+  expect(await db.prepare(`SELECT seats FROM auctions WHERE id = 'a2'`).first()).toEqual({ seats: 1 });
+  expect(await db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'handovers_one_open'`).first<{ sql: string }>().then((r) => r?.sql)).toContain(
+    '(auction_id, seat)',
+  );
 });

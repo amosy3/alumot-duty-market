@@ -132,7 +132,7 @@ describe('marked unable to win', () => {
     // Dana (7) and Noa (9) may win, and both bid; Yossi and Gal are marked.
     expect((await call(OFFICER, 'POST', `/api/admin/auctions/${auctionId}/close`)).status).toBe(200);
     const a = await auction();
-    expect(a).toMatchObject({ status: 'closed', method: 'auction', winnerName: 'דנה', price: 7 });
+    expect(a).toMatchObject({ status: 'closed', method: 'auction', seats: [{ winnerName: 'דנה', price: 7 }] });
     for (const who of [YOSSI, GAL, NOA]) {
       const rows = (await call<LedgerRow[]>(who, 'GET', '/api/history')).data.filter((r) => r.kind === 'share');
       expect(rows).toHaveLength(1);
@@ -151,7 +151,7 @@ describe('marked unable to win', () => {
     expect(await card(NOA, r.data.id)).toMatchObject({ myBid: null, canWin: false }); // her automatic bid stays out
     clock += 3 * 24 * 3600_000;
     expect(await closeDueAuctions(env.DB, iso(clock), seededRng(9))).toBe(1);
-    expect(await auction(r.data.id)).toMatchObject({ status: 'closed', method: 'lottery', winnerName: 'יוסי' });
+    expect(await auction(r.data.id)).toMatchObject({ status: 'closed', method: 'lottery', seats: [{ winnerName: 'יוסי' }] });
   });
 
   it('the opening email tells them there is nothing to bid', () => {

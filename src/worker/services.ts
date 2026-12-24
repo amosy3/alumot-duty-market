@@ -18,6 +18,7 @@ import type {
   PriceHistory,
   RegisterInput,
   Role,
+  SeatView,
 } from '../shared/types';
 import { adminEmails, type Identity } from './auth';
 import {
@@ -34,6 +35,7 @@ import {
 } from './db';
 import {
   GRANT_CENTS,
+  MAX_SEATS,
   MIN_POOL,
   ableToWin,
   highOutliers,
@@ -43,6 +45,7 @@ import {
   standing,
   type PoolMember,
   type Rng,
+  type SeatResult,
   type Transfer,
 } from './engine';
 import { HttpError, type Env } from './env';
@@ -258,24 +261,56 @@ interface ClosedRow {
   duty_end: string | null;
   status: ClosedAuctionView['status'];
   method: ClosedAuctionView['method'];
-  winner_id: number | null;
-  winner_name: string | null;
-  holder_id: number | null;
-  holder_name: string | null;
-  price_cents: number | null;
+  seats: number;
   closed_at: string | null;
   note: string | null;
   bid_count: number;
+  my_seat?: number | null;
 }
 
-const CLOSED_SELECT = `SELECT a.id, a.title, a.description, d.name AS duty_type_name, a.duty_start, a.duty_end, a.status,
-    a.method, a.winner_id, w.full_name AS winner_name, COALESCE(a.assignee_id, a.winner_id) AS holder_id,
-    COALESCE(h.full_name, w.full_name) AS holder_name, a.price_cents, a.closed_at, a.note,
-    (SELECT COUNT(*) FROM bids b WHERE b.auction_id = a.id) AS bid_count
-  FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id
-  LEFT JOIN users h ON h.id = a.assignee_id`;
+const CLOSED_COLS = `a.id, a.title, a.description, d.name AS duty_type_name, a.duty_start, a.duty_end, a.status,
+    a.method, a.seats, a.closed_at, a.note, (SELECT COUNT(*) FROM bids b WHERE b.auction_id = a.id) AS bid_count`;
+const CLOSED_FROM = `FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id`;
 
-const toClosedView = (r: ClosedRow): ClosedAuctionView => ({
+/** The places filled in these auctions, seat 1 first, by auction. */
+export async function seatsOf(db: D1Database, auctionIds: string[]): Promise<Map<string, SeatView[]>> {
+  const rows = auctionIds.length
+    ? await all<{
+        auction_id: string;
+        seat: number;
+        method: SeatView['method'];
+        winner_id: number;
+        winner_name: string;
+        holder_id: number;
+        holder_name: string;
+        price_cents: number;
+      }>(
+        db,
+        `SELECT s.auction_id, s.seat, s.method, s.winner_id, w.full_name AS winner_name, COALESCE(s.assignee_id, s.winner_id) AS holder_id,
+           COALESCE(h.full_name, w.full_name) AS holder_name, s.price_cents
+         FROM auction_seats s JOIN users w ON w.id = s.winner_id LEFT JOIN users h ON h.id = s.assignee_id
+         WHERE s.auction_id IN (SELECT value FROM json_each(?)) ORDER BY s.auction_id, s.seat`,
+        JSON.stringify(auctionIds),
+      )
+    : [];
+  const by = new Map<string, SeatView[]>();
+  for (const r of rows)
+    by.set(r.auction_id, [
+      ...(by.get(r.auction_id) ?? []),
+      {
+        seat: r.seat,
+        method: r.method,
+        winnerId: r.winner_id,
+        winnerName: r.winner_name,
+        holderId: r.holder_id,
+        holderName: r.holder_name,
+        price: fromCents(r.price_cents),
+      },
+    ]);
+  return by;
+}
+
+const toClosedView = (r: ClosedRow, seats: Map<string, SeatView[]>): ClosedAuctionView => ({
   id: r.id,
   title: r.title,
   description: r.description,
@@ -284,11 +319,9 @@ const toClosedView = (r: ClosedRow): ClosedAuctionView => ({
   dutyEnd: r.duty_end,
   status: r.status,
   method: r.method,
-  winnerId: r.winner_id,
-  winnerName: r.winner_name,
-  holderId: r.holder_id,
-  holderName: r.holder_name,
-  price: fromCentsOrNull(r.price_cents),
+  seatsWanted: r.seats,
+  seats: seats.get(r.id) ?? [],
+  mySeat: r.my_seat ?? null,
   bidCount: r.bid_count,
   closedAt: r.closed_at,
   note: r.note,
@@ -307,9 +340,10 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
     opening_cents: number | null;
     pool_size: number;
     no_win: number;
+    seats: number;
   }>(
     db,
-    `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline,
+    `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline, a.seats,
        COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
        (SELECT COUNT(*) FROM auction_pool p2 WHERE p2.auction_id = a.id) AS pool_size, p.no_win
      FROM auctions a
@@ -337,7 +371,7 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
   );
   const open: OpenAuctionView[] = openRows.map((a) => {
     const bids = bidRows.filter((b) => b.auction_id === a.id).map((b) => ({ userId: b.user_id, amount: b.amount, source: b.source }));
-    const s = standing(bids, u.id);
+    const s = standing(bids, u.id, a.seats);
     const change = changes.filter((c) => c.auction_id === a.id).at(-1);
     const mine = bidRows.find((b) => b.auction_id === a.id && b.user_id === u.id);
     const staffChange =
@@ -356,7 +390,9 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
       openingPrice: fromCentsOrNull(a.opening_cents),
       poolSize: a.pool_size,
       bidCount: bids.length,
+      seats: a.seats,
       lowest: s.lowest,
+      winning: s.winning,
       myBid: s.myBid,
       mySource: bids.find((b) => b.userId === u.id)?.source ?? null,
       leading: s.leading,
@@ -369,20 +405,23 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
   const dayAgo = new Date(Date.parse(now) - 24 * 3600 * 1000).toISOString();
   const myDuties = await all<ClosedRow>(
     db,
-    `${CLOSED_SELECT} WHERE a.status = 'closed' AND COALESCE(a.assignee_id, a.winner_id) = ? AND COALESCE(a.duty_end, a.duty_start, a.closed_at) >= ?
+    `SELECT ${CLOSED_COLS}, ms.seat AS my_seat ${CLOSED_FROM}
+     JOIN auction_seats ms ON ms.auction_id = a.id AND COALESCE(ms.assignee_id, ms.winner_id) = ?
+     WHERE a.status = 'closed' AND COALESCE(a.duty_end, a.duty_start, a.closed_at) >= ?
      ORDER BY COALESCE(a.duty_start, a.closed_at)`,
     u.id,
     dayAgo,
   );
   const recent = await all<ClosedRow>(
     db,
-    `${CLOSED_SELECT} WHERE a.status IN ('closed', 'void', 'cancelled') ORDER BY COALESCE(a.closed_at, a.created_at) DESC LIMIT 30`,
+    `SELECT ${CLOSED_COLS} ${CLOSED_FROM} WHERE a.status IN ('closed', 'void', 'cancelled') ORDER BY COALESCE(a.closed_at, a.created_at) DESC LIMIT 30`,
   );
+  const seats = await seatsOf(db, [...new Set([...myDuties, ...recent].map((r) => r.id))]);
   return {
     me: await toMe(db, u),
     open,
-    myDuties: myDuties.map(toClosedView),
-    recent: recent.map(toClosedView),
+    myDuties: myDuties.map((r) => toClosedView(r, seats)),
+    recent: recent.map((r) => toClosedView(r, seats)),
     handovers: await myHandovers(db, u, now),
     serverTime: now,
   };
@@ -612,8 +651,9 @@ async function approvedExemptUserIds(db: D1Database, dutyTypeId: number): Promis
 async function refPrice(db: D1Database, dutyTypeId: number, openingCents: number | null): Promise<number> {
   const rows = await all<{ price_cents: number }>(
     db,
-    `SELECT price_cents FROM auctions WHERE duty_type_id = ? AND status = 'closed' AND method = 'auction'
-     ORDER BY closed_at DESC LIMIT 3`,
+    `SELECT s.price_cents FROM auction_seats s JOIN auctions a ON a.id = s.auction_id
+     WHERE a.duty_type_id = ? AND a.status = 'closed' AND s.method = 'auction'
+     ORDER BY a.closed_at DESC, s.seat LIMIT 3`,
     dutyTypeId,
   );
   const ref = referencePriceCents(
@@ -624,6 +664,27 @@ async function refPrice(db: D1Database, dutyTypeId: number, openingCents: number
 }
 
 const transfersJson = (t: Transfer[]) => JSON.stringify(t.map((x) => ({ u: x.userId, a: x.amountCents, k: x.kind })));
+const seatsJson = (seats: SeatResult[]) => JSON.stringify(seats.map((x) => ({ u: x.userId, p: x.priceCents, m: x.method })));
+
+/** The places filled, seat 1 first, from seatsJson. ?1 auction, ?2 the seats. */
+const SEATS_FROM_JSON = `INSERT INTO auction_seats (auction_id, seat, method, winner_id, price_cents)
+  SELECT ?1, j.key + 1, json_extract(j.value, '$.m'), json_extract(j.value, '$.u'), json_extract(j.value, '$.p')
+  FROM json_each(?2) AS j`;
+
+/** How many winners: a whole number from 1 to MAX_SEATS; left out = 1. */
+function seatCount(value: unknown): number {
+  if (value === undefined || value === null || value === '') return 1;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_SEATS) throw bad(`מספר הזוכים: מספר שלם בין 1 ל-${MAX_SEATS}`);
+  return n;
+}
+
+/** Enough people for `seats` winners, and someone to pay them. */
+const poolTooSmall = (seats: number, size: number) => size < Math.max(MIN_POOL, seats + 1);
+const POOL_TOO_SMALL = (seats: number, verb: 'להיות' | 'להישאר') =>
+  seats === 1 ? `בפוטנציאל צריכים ${verb} לפחות שני אנשים` : `בפוטנציאל צריכים ${verb} לפחות ${seats + 1} אנשים: ${seats} זוכים, ומי שמשלם להם`;
+const TOO_FEW_ABLE = (seats: number, verb: 'להיות' | 'להישאר') =>
+  seats === 1 ? `בפוטנציאל צריך ${verb} לפחות מי שיכול לזכות` : `בפוטנציאל צריכים ${verb} לפחות ${seats} שיכולים לזכות`;
 
 const LEDGER_FROM_JSON = `INSERT INTO ledger (user_id, amount_cents, kind, auction_id, note, created_by, created_at)
   SELECT json_extract(j.value, '$.u'), json_extract(j.value, '$.a'), json_extract(j.value, '$.k'), ?1, ?2, ?3, ?4
@@ -642,8 +703,8 @@ function parseDate(value: unknown, field: string, required: boolean): string | n
 }
 
 /**
- * Publishing approves the pool. If someone in it is bankrupt, there is no auction:
- * the longest-bankrupt member is assigned at once (forced allocation).
+ * Publishing approves the pool. If someone in it is bankrupt, there is no auction: the bankrupt take the places at
+ * once, longest bankrupt first, and any place left is drawn among the rest (forced allocation).
  * Otherwise the auction opens and enabled auto-bids enter immediately as regular bids.
  */
 export async function createAuction(
@@ -671,8 +732,9 @@ export async function createAuction(
   const openingCents = priceCents(input.openingPrice) ?? type.opening_price_cents;
   if (openingCents === null) throw bad('צריך לקבוע מחיר פתיחה למכרז');
 
+  const seats = seatCount(input.seats);
   const poolIds = idList(input.poolUserIds);
-  if (poolIds.length < MIN_POOL) throw bad('בפוטנציאל צריכים להיות לפחות שני אנשים');
+  if (poolTooSmall(seats, poolIds.length)) throw bad(POOL_TOO_SMALL(seats, 'להיות'));
   const members = new Map((await activeMembers(db)).map((m) => [m.id, m]));
   const missing = poolIds.filter((id) => !members.has(id));
   if (missing.length) throw bad('בפוטנציאל יש מי שאינו משתמש פעיל');
@@ -684,19 +746,19 @@ export async function createAuction(
 
   // Marked unable to win: in the pool and paying, but no bid, draw or forced assignment.
   const noWinIds = idList(input.noWinUserIds).filter((id) => poolIds.includes(id));
-  if (poolIds.length - noWinIds.length < 1) throw bad('בפוטנציאל צריך להיות לפחות מי שיכול לזכות');
+  if (poolIds.length - noWinIds.length < seats) throw bad(TOO_FEW_ABLE(seats, 'להיות'));
   const pool = poolIds.map((id) => ({ ...toPoolMember(members.get(id)!), canWin: !noWinIds.includes(id) }));
   const ref = await refPrice(db, type.id, openingCents);
-  const forced = resolveForced(pool, ref, rng);
+  const forced = resolveForced(pool, ref, rng, seats);
   const id = crypto.randomUUID();
   const poolJson = JSON.stringify(poolIds);
   const noWinJson = JSON.stringify(noWinIds);
 
   const insertAuction = db
     .prepare(
-      `INSERT INTO auctions (id, duty_type_id, title, description, duty_start, duty_end, deadline, status, method, winner_id,
-         price_cents, created_by, created_at, closed_at, opening_price_cents)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
+      `INSERT INTO auctions (id, duty_type_id, title, description, duty_start, duty_end, deadline, status, method, seats,
+         created_by, created_at, closed_at, opening_price_cents)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
     )
     .bind(
       id,
@@ -708,8 +770,7 @@ export async function createAuction(
       deadline,
       forced ? 'closed' : 'open',
       forced ? 'forced' : null,
-      forced ? forced.winnerId : null,
-      forced ? forced.priceCents : null,
+      seats,
       actor.id,
       now,
       forced ? now : null,
@@ -730,6 +791,7 @@ export async function createAuction(
     await db.batch([
       insertAuction,
       insertPool,
+      db.prepare(SEATS_FROM_JSON).bind(id, seatsJson(forced.seats)),
       db.prepare(LEDGER_FROM_JSON).bind(id, null, actor.id, now, transfersJson(forced.transfers)),
       db.prepare(BANKRUPTCY_REFRESH).bind(now),
       enqueueNotice(db, 'closed', id, now),
@@ -760,9 +822,9 @@ export async function createAuction(
 
 /** Pool edits after publishing: removed people lose their bid, added people can bid. No forced allocation. */
 export async function editPool(db: D1Database, auctionId: string, addInput: unknown, removeInput: unknown, now: string, allowExempt = false) {
-  const a = await first<{ status: string; duty_type_id: number; opening_price_cents: number | null }>(
+  const a = await first<{ status: string; duty_type_id: number; opening_price_cents: number | null; seats: number }>(
     db,
-    `SELECT status, duty_type_id, opening_price_cents FROM auctions WHERE id = ?`,
+    `SELECT status, duty_type_id, opening_price_cents, seats FROM auctions WHERE id = ?`,
     auctionId,
   );
   if (!a) throw notFound('המכרז לא נמצא');
@@ -777,9 +839,8 @@ export async function editPool(db: D1Database, auctionId: string, addInput: unkn
   const exemptIds = add.filter((id) => exempt.has(id));
   if (exemptIds.length && !allowExempt)
     throw conflict(`פטורים מסוג התורנות הזה: ${exemptIds.map((id) => members.get(id)!.full_name).join(', ')}. כדי להוסיף אותם צריך לאשר.`);
-  if (current.size - remove.length + add.length < MIN_POOL) throw bad('בפוטנציאל צריכים להישאר לפחות שני אנשים');
-  if (rows.filter((r) => r.no_win === 0 && !remove.includes(r.user_id)).length + add.length < 1)
-    throw bad('בפוטנציאל צריך להישאר לפחות מי שיכול לזכות');
+  if (poolTooSmall(a.seats, current.size - remove.length + add.length)) throw bad(POOL_TOO_SMALL(a.seats, 'להישאר'));
+  if (rows.filter((r) => r.no_win === 0 && !remove.includes(r.user_id)).length + add.length < a.seats) throw bad(TOO_FEW_ABLE(a.seats, 'להישאר'));
   const guard = `EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open')`;
   await db.batch([
     db
@@ -835,9 +896,9 @@ export async function setNoWin(
   if (typeof input.noWin !== 'boolean') throw bad('חסר: האם לסמן');
   const noWin = input.noWin;
   const note = noWin ? cleanText(input.note, 'סיבה', 300, false) || null : null;
-  const a = await first<{ status: string; deadline: string; duty_type_id: number; opening_price_cents: number | null }>(
+  const a = await first<{ status: string; deadline: string; duty_type_id: number; opening_price_cents: number | null; seats: number }>(
     db,
-    `SELECT status, deadline, duty_type_id, opening_price_cents FROM auctions WHERE id = ?`,
+    `SELECT status, deadline, duty_type_id, opening_price_cents, seats FROM auctions WHERE id = ?`,
     auctionId,
   );
   if (!a) throw notFound('המכרז לא נמצא');
@@ -846,7 +907,7 @@ export async function setNoWin(
   const row = rows.find((r) => r.user_id === userId);
   if (!row) throw bad('הוא לא בפוטנציאל של המכרז הזה');
   if ((row.no_win === 1) === noWin) throw conflict(noWin ? 'הוא כבר מסומן כמי שלא יכול לזכות' : 'הוא לא מסומן');
-  if (noWin && !rows.some((r) => r.no_win === 0 && r.user_id !== userId)) throw bad('בפוטנציאל צריך להישאר לפחות מי שיכול לזכות');
+  if (noWin && rows.filter((r) => r.no_win === 0 && r.user_id !== userId).length < a.seats) throw bad(TOO_FEW_ABLE(a.seats, 'להישאר'));
 
   // Every statement tests that the auction is still open, in one transaction: all apply, or none.
   const open = `EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND status = 'open' AND deadline > ?3)`;
@@ -940,9 +1001,9 @@ export async function closeAuction(
     return 'skipped';
   }
 
-  const a = await first<{ duty_type_id: number; opening_price_cents: number | null }>(
+  const a = await first<{ duty_type_id: number; opening_price_cents: number | null; seats: number }>(
     db,
-    `SELECT a.duty_type_id, COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents
+    `SELECT a.duty_type_id, a.seats, COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id WHERE a.id = ?`,
     auctionId,
   );
@@ -963,18 +1024,20 @@ export async function closeAuction(
     bids.map((b) => ({ userId: b.user_id, amount: cap(b.amount) })),
     ref,
     rng,
+    a.seats,
   );
+  // Fewer places than asked: people left the pool, or were marked unable to win, after it opened.
+  const short =
+    outcome.seats.length < a.seats ? `אוישו ${outcome.seats.length} מתוך ${a.seats} מקומות: לא היו בפוטנציאל מספיק אנשים שיכולים לזכות` : null;
   await db.batch([
     db
       .prepare(`${LEDGER_FROM_JSON} WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND lock = ?6)`)
       .bind(auctionId, null, opts.actorId, now, transfersJson(outcome.transfers), token),
+    db.prepare(`${SEATS_FROM_JSON} WHERE EXISTS (SELECT 1 FROM auctions WHERE id = ?1 AND lock = ?3)`).bind(auctionId, seatsJson(outcome.seats), token),
     enqueueNotice(db, 'closed', auctionId, now, WHEN_LOCKED, [token]),
     db
-      .prepare(
-        `UPDATE auctions SET status = 'closed', method = ?, winner_id = ?, price_cents = ?, closed_at = ?, lock = NULL
-         WHERE id = ? AND lock = ?`,
-      )
-      .bind(outcome.method, outcome.winnerId, outcome.priceCents, now, auctionId, token),
+      .prepare(`UPDATE auctions SET status = 'closed', method = ?, closed_at = ?, note = COALESCE(?, note), lock = NULL WHERE id = ? AND lock = ?`)
+      .bind(outcome.method, now, short, auctionId, token),
     db.prepare(BANKRUPTCY_REFRESH).bind(now),
   ]);
   return 'closed';
@@ -1041,11 +1104,7 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
     opening_cents: number | null;
     status: AdminAuction['status'] | 'closing' | 'voiding';
     method: AdminAuction['method'];
-    winner_id: number | null;
-    winner_name: string | null;
-    holder_id: number | null;
-    holder_name: string | null;
-    price_cents: number | null;
+    seats: number;
     created_by_name: string | null;
     created_at: string;
     closed_at: string | null;
@@ -1054,14 +1113,12 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
     db,
     `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline,
        COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
-       a.status, a.method, a.winner_id, w.full_name AS winner_name, COALESCE(a.assignee_id, a.winner_id) AS holder_id,
-       COALESCE(h.full_name, w.full_name) AS holder_name, a.price_cents, c.full_name AS created_by_name,
-       a.created_at, a.closed_at, a.note
-     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id
-     LEFT JOIN users w ON w.id = a.winner_id LEFT JOIN users h ON h.id = a.assignee_id LEFT JOIN users c ON c.id = a.created_by
+       a.status, a.method, a.seats, c.full_name AS created_by_name, a.created_at, a.closed_at, a.note
+     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users c ON c.id = a.created_by
      ORDER BY a.created_at DESC LIMIT 100`,
   );
   const handovers = await handoversOf(db, rows.map((a) => a.id));
+  const seats = await seatsOf(db, rows.map((a) => a.id));
   const poolRows = await all<{
     auction_id: string;
     user_id: number;
@@ -1128,12 +1185,9 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
       openingPrice: fromCentsOrNull(a.opening_cents),
       status,
       method: a.method,
-      winnerId: a.winner_id,
-      winnerName: a.winner_name,
-      holderId: a.holder_id,
-      holderName: a.holder_name,
+      seatsWanted: a.seats,
+      seats: seats.get(a.id) ?? [],
       handovers: handovers.get(a.id) ?? [],
-      price: fromCentsOrNull(a.price_cents),
       lowest: amounts.length ? Math.min(...amounts) : null,
       bidCount: amounts.length,
       pool: pool.map((p) => ({
@@ -1523,8 +1577,8 @@ export async function analytics(db: D1Database): Promise<Analytics> {
   );
   const trends = await all<{ month: string; duty_type_name: string; avg_cents: number }>(
     db,
-    `SELECT substr(a.closed_at, 1, 7) AS month, d.name AS duty_type_name, AVG(a.price_cents) AS avg_cents
-     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id
+    `SELECT substr(a.closed_at, 1, 7) AS month, d.name AS duty_type_name, AVG(s.price_cents) AS avg_cents
+     FROM auction_seats s JOIN auctions a ON a.id = s.auction_id JOIN duty_types d ON d.id = a.duty_type_id
      WHERE a.status = 'closed' GROUP BY month, d.name ORDER BY month`,
   );
   const balances = members.map((m) => ({ userId: m.id, name: m.full_name, balance: fromCents(m.balance_cents) }));

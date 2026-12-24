@@ -1,7 +1,7 @@
 // The lowest bid over an auction's time, from every bid event: one step at each change. Shared by the site (the graph
 // on a card) and the closing email (the graph as a picture).
 import type { PriceHistory } from '../shared/types';
-import { all, first, fromCentsOrNull } from './db';
+import { all, first, fromCents, fromCentsOrNull } from './db';
 
 /** The auction's price history, and whether it is still running; null if there is no such auction. */
 export async function loadPriceHistory(db: D1Database, auctionId: string): Promise<{ running: boolean; history: PriceHistory } | null> {
@@ -12,17 +12,24 @@ export async function loadPriceHistory(db: D1Database, auctionId: string): Promi
     closed_at: string | null;
     deadline: string;
     opening_cents: number | null;
-    price_cents: number | null;
     method: PriceHistory['method'];
   }>(
     db,
     `SELECT a.title, a.status, a.created_at, a.closed_at, a.deadline, COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
-       a.price_cents, a.method
+       a.method
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id WHERE a.id = ?`,
     auctionId,
   );
   if (!a) return null;
   const running = a.status === 'open' || a.status === 'closing';
+  // The places won by bids; a place drawn or forced has no bid to show.
+  const won = running
+    ? []
+    : await all<{ price_cents: number }>(
+        db,
+        `SELECT price_cents FROM auction_seats WHERE auction_id = ? AND method = 'auction' ORDER BY price_cents, seat`,
+        auctionId,
+      );
   const events = await all<{ user_id: number; amount: number | null; created_at: string; partial: number }>(
     db,
     `SELECT user_id, amount, created_at, partial FROM bid_events WHERE auction_id = ? ORDER BY created_at, id`,
@@ -46,7 +53,7 @@ export async function loadPriceHistory(db: D1Database, auctionId: string): Promi
       closedAt: running ? null : a.closed_at,
       deadline: a.deadline,
       openingPrice: fromCentsOrNull(a.opening_cents),
-      finalPrice: running ? null : fromCentsOrNull(a.price_cents),
+      finalPrices: won.map((w) => fromCents(w.price_cents)),
       method: a.method,
       points,
       partial: events.some((e) => e.partial === 1),

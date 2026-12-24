@@ -12,7 +12,7 @@ const history: PriceHistory = {
   closedAt: at(48),
   deadline: at(48),
   openingPrice: 20,
-  finalPrice: 6,
+  finalPrices: [6],
   method: 'auction',
   points: [
     { at: at(0), lowest: null },

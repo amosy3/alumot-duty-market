@@ -236,8 +236,8 @@ describe('an auction with live bidding', () => {
     const { closeDueAuctions } = await import('../src/worker/services');
     expect(await closeDueAuctions(env.DB, iso(clock), rng)).toBe(1);
     const a = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data.find((x) => x.id === auctionId)!;
-    expect(a).toMatchObject({ status: 'closed', method: 'auction', price: 5 });
-    expect([ids[users[0]], ids[users[2]]]).toContain(a.winnerId);
+    expect(a).toMatchObject({ status: 'closed', method: 'auction', seats: [{ price: 5, method: 'auction' }] });
+    expect([ids[users[0]], ids[users[2]]]).toContain(a.seats[0].winnerId);
     const balances = await Promise.all(users.map(balanceOf));
     expect(balances.reduce((s, b) => s + b, 0)).toBeCloseTo(400, 6);
     expect(balances.filter((b) => b === 105)).toHaveLength(1);
@@ -271,7 +271,7 @@ describe('bankruptcy, forced allocation and corrections', () => {
     expect(r.data.forced).toBe(true);
     forcedId = r.data.id;
     const a = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data.find((x) => x.id === forcedId)!;
-    expect(a).toMatchObject({ method: 'forced', winnerId: ids[users[1]], price: 12 });
+    expect(a).toMatchObject({ method: 'forced', seats: [{ winnerId: ids[users[1]], price: 12, method: 'forced' }] });
   });
 
   it('someone exempt goes into a pool only when staff confirm it, and is marked there', async () => {
@@ -351,7 +351,7 @@ describe('pool edits, no-bid lottery and leaving', () => {
     const { closeDueAuctions } = await import('../src/worker/services');
     await closeDueAuctions(env.DB, iso(clock), rng);
     const a = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data.find((x) => x.id === id)!;
-    expect(a).toMatchObject({ status: 'closed', method: 'lottery', price: 10 });
+    expect(a).toMatchObject({ status: 'closed', method: 'lottery', seats: [{ price: 10, method: 'lottery' }] });
   });
 
   it('every balance is the sum of its ledger rows, and all rows net to the grants', async () => {

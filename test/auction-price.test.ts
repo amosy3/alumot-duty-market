@@ -88,7 +88,7 @@ describe('opening price per auction', () => {
     clock += 2 * 3600_000;
     expect(await closeDueAuctions(env.DB, iso(clock), rng)).toBe(2);
     const auctions = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data;
-    const prices = auctions.filter((a) => a.method === 'lottery').map((a) => a.price).sort();
+    const prices = auctions.filter((a) => a.method === 'lottery').map((a) => a.seats[0]?.price).sort();
     expect(prices).toEqual([10, 30]);
   });
 
@@ -141,7 +141,7 @@ describe('opening price per auction', () => {
     clock += 2 * 3600_000;
     await closeDueAuctions(env.DB, iso(clock), rng);
     const auctions = (await call<AdminAuction[]>(ADMIN, 'GET', '/api/admin/auctions')).data;
-    expect(auctions.find((x) => x.id === low.data.id)).toMatchObject({ method: 'lottery', price: 6 });
-    expect(auctions.find((x) => x.id === left.data.id)).toMatchObject({ method: 'auction', winnerId: ids[USERS[1]], price: 6 });
+    expect(auctions.find((x) => x.id === low.data.id)).toMatchObject({ method: 'lottery', seats: [{ price: 6, method: 'lottery' }] });
+    expect(auctions.find((x) => x.id === left.data.id)).toMatchObject({ method: 'auction', seats: [{ winnerId: ids[USERS[1]], price: 6 }] });
   });
 });

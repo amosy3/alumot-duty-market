@@ -220,11 +220,12 @@ interface AuctionFacts {
   deadline: string;
   status: string;
   method: 'auction' | 'forced' | 'lottery' | null;
-  price_cents: number | null;
   opening_price_cents: number | null;
   note: string | null;
-  winner_id: number | null;
-  winner_name: string | null;
+  /** How many winners the auction is for. */
+  seats: number;
+  /** JSON list of the places filled: {s: seat, u: user, n: name, p: price in cents, m: method}. */
+  winners_json?: string | null;
   pool_size: number;
   /** JSON list of the people in the pool whom staff marked unable to win. */
   no_win_ids?: string | null;
@@ -236,7 +237,7 @@ type Loaded = { recipients: Recipient[]; contentFor: (r: Recipient) => Content; 
  * The price graph for a closed auction, as a picture for its email: made once, for every recipient's copy. None when
  * there was no bidding (a lottery, a forced allocation), and none if drawing it fails: the email goes out without it.
  */
-async function closingChart(db: D1Database, auctionId: string): Promise<{ image: InlineImage; partial: boolean } | null> {
+async function closingChart(db: D1Database, auctionId: string): Promise<{ image: InlineImage; partial: boolean; finals: number } | null> {
   try {
     const ph = await loadPriceHistory(db, auctionId);
     if (!ph || ph.running || ph.history.method !== 'auction' || !ph.history.points.some((p) => p.lowest !== null)) return null;
@@ -244,6 +245,7 @@ async function closingChart(db: D1Database, auctionId: string): Promise<{ image:
     return {
       image: { cid: `price-${auctionId}@alumot`, filename: 'price.png', contentType: 'image/png', base64Lines: bytesBase64Lines(png) },
       partial: ph.history.partial,
+      finals: new Set(ph.history.finalPrices).size,
     };
   } catch (err) {
     console.error('price graph for the email failed', auctionId, err);
@@ -254,11 +256,13 @@ async function closingChart(db: D1Database, auctionId: string): Promise<{ image:
 async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Promise<Loaded> {
   const a = await first<AuctionFacts>(
     db,
-    `SELECT a.title, a.description, d.name AS type_name, a.duty_start, a.duty_end, a.deadline, a.status, a.method, a.price_cents,
-       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents, a.note, a.winner_id, w.full_name AS winner_name,
+    `SELECT a.title, a.description, d.name AS type_name, a.duty_start, a.duty_end, a.deadline, a.status, a.method, a.seats,
+       COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_price_cents, a.note,
+       (SELECT json_group_array(json_object('s', s.seat, 'u', s.winner_id, 'n', w.full_name, 'p', s.price_cents, 'm', s.method))
+          FROM auction_seats s JOIN users w ON w.id = s.winner_id WHERE s.auction_id = a.id) AS winners_json,
        (SELECT COUNT(*) FROM auction_pool p WHERE p.auction_id = a.id) AS pool_size,
        (SELECT json_group_array(p.user_id) FROM auction_pool p WHERE p.auction_id = a.id AND p.no_win = 1) AS no_win_ids
-     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users w ON w.id = a.winner_id
+     FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id
      WHERE a.id = ?`,
     row.auction_id,
   );
@@ -284,7 +288,7 @@ async function loadNotice(db: D1Database, row: OutboxRow, siteUrl: string): Prom
   const chart = row.kind === 'closed' ? await closingChart(db, row.auction_id) : null;
   if (!chart) return { recipients, contentFor: (r) => noticeContent(row.kind, a, siteUrl, r) };
   const caption = [
-    'ההצעה הנמוכה לאורך המכרז. הקו המקווקו הכתום הוא מחיר הפתיחה, והנקודה היא מחיר הזכייה.',
+    `ההצעה הנמוכה לאורך המכרז. הקו המקווקו הכתום הוא מחיר הפתיחה, ${chart.finals > 1 ? 'והנקודות הן מחירי הזכייה' : 'והנקודה היא מחיר הזכייה'}.`,
     ...(chart.partial ? ['הגרף חלקי: חלק מהמכרז רץ לפני שהאתר שמר כל הצעה.'] : []),
   ].join(' ');
   return {
@@ -322,9 +326,10 @@ async function loadSwap(db: D1Database, row: OutboxRow, siteUrl: string): Promis
   const h = await first<SwapFacts>(
     db,
     `SELECT h.auction_id, a.title, d.name AS type_name, a.duty_type_id, a.duty_start, a.duty_end, h.status,
-       COALESCE(h.price_cents, a.price_cents, 0) AS price_cents, h.bonus_cents, h.note, h.from_user, f.full_name AS from_name,
+       COALESCE(h.price_cents, s.price_cents, 0) AS price_cents, h.bonus_cents, h.note, h.from_user, f.full_name AS from_name,
        h.target_user, t.full_name AS target_name, h.to_user, o.full_name AS to_name, h.by_staff
      FROM handovers h JOIN auctions a ON a.id = h.auction_id JOIN duty_types d ON d.id = a.duty_type_id
+     LEFT JOIN auction_seats s ON s.auction_id = h.auction_id AND s.seat = h.seat
      JOIN users f ON f.id = h.from_user LEFT JOIN users t ON t.id = h.target_user LEFT JOIN users o ON o.id = h.to_user
      WHERE h.id = ?`,
     row.handover_id,
@@ -342,6 +347,7 @@ async function loadSwap(db: D1Database, row: OutboxRow, siteUrl: string): Promis
           `${select} JOIN auction_pool p ON p.user_id = u.id
            WHERE p.auction_id = ?1 AND u.id != ?2 AND ${ACTIVE_WITH_EMAIL} AND p.no_win = 0
              AND (p.exempt_ok = 1 OR NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ?3 AND e.status = 'approved'))
+             AND NOT EXISTS (SELECT 1 FROM auction_seats o WHERE o.auction_id = ?1 AND COALESCE(o.assignee_id, o.winner_id) = u.id)
            ORDER BY u.id`,
           h.auction_id,
           h.from_user,
@@ -458,6 +464,24 @@ const num = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 2 });
 const fmtWhen = (iso: string) => when.format(new Date(iso));
 const fmtShibolim = (cents: number) => (cents === 100 ? 'שיבולת אחת' : `${num.format(fromCents(cents))} שיבולים`);
 
+interface Winner {
+  seat: number;
+  id: number;
+  name: string;
+  priceCents: number;
+  method: 'auction' | 'forced' | 'lottery';
+}
+
+/** The places filled, seat 1 first. */
+function winnersOf(a: AuctionFacts): Winner[] {
+  try {
+    const rows = JSON.parse(a.winners_json ?? '[]') as { s: number; u: number; n: string; p: number; m: Winner['method'] }[];
+    return rows.map((x) => ({ seat: x.s, id: x.u, name: x.n, priceCents: x.p, method: x.m })).sort((x, y) => x.seat - y.seat);
+  } catch {
+    return [];
+  }
+}
+
 const greeting = (r: { name: string }) => {
   const first = r.name.trim().split(/\s+/)[0];
   return first ? `שלום ${first},` : 'שלום,';
@@ -471,6 +495,7 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
 
   if (kind === 'open' || kind === 'added') {
     const details = [a.title, `סוג תורנות: ${a.type_name}`, ...timing, `מועד אחרון להצעות: ${fmtWhen(a.deadline)}`];
+    if (a.seats > 1) details.push(`מספר זוכים: ${a.seats}`);
     if (a.opening_price_cents !== null) details.push(`מחיר פתיחה, והמקסימום להצעה: ${fmtShibolim(a.opening_price_cents)}`);
     // Someone marked unable to win is told so, and that they will still pay their share: nothing to bid.
     let barred = false;
@@ -497,16 +522,24 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
         [kind === 'open' ? 'נפתח מכרז חדש בבורסת התורנויות, ונכללת בפוטנציאל שלו.' : 'נוספת לפוטנציאל של מכרז פתוח בבורסת התורנויות.'],
         details,
         ...(a.description ? [[a.description]] : []),
-        ['ההצעה הנמוכה ביותר זוכה, והזוכה מקבל את הסכום מכל השאר בפוטנציאל.'],
+        [
+          a.seats > 1
+            ? `${a.seats} ההצעות הנמוכות ביותר זוכות. כל זוכה מקבל את ההצעה שלו, ומי שלא זכה משלם חלק שווה מהסכום.`
+            : 'ההצעה הנמוכה ביותר זוכה, והזוכה מקבל את הסכום מכל השאר בפוטנציאל.',
+        ],
       ],
       link: site ? { label: 'להגשת הצעה', url: site } : null,
     };
   }
 
   if (kind === 'closed') {
-    const price = a.price_cents ?? 0;
+    const winners = winnersOf(a);
+    if (winners.length > 1) return closedSeveral(a, winners, site, hello, timing, r);
+    const w = winners[0];
+    const price = w?.priceCents ?? 0;
+    const winnerName = w?.name ?? '';
     const payers = Math.max(a.pool_size - 1, 1);
-    const mine = r.id === a.winner_id;
+    const mine = r.id === w?.id;
     if (mine) {
       const outcome =
         a.method === 'forced'
@@ -526,10 +559,10 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
     }
     const outcome =
       a.method === 'forced'
-        ? `בפוטנציאל היה מי שפושט רגל, ולכן לא נפתח מכרז: התורנות שובצה ל${a.winner_name} במחיר הייחוס, ${fmtShibolim(price)}.`
+        ? `בפוטנציאל היה מי שפושט רגל, ולכן לא נפתח מכרז: התורנות שובצה ל${winnerName} במחיר הייחוס, ${fmtShibolim(price)}.`
         : a.method === 'lottery'
-          ? `לא הוגשו הצעות, ולכן התורנות הוגרלה במחיר הייחוס, ${fmtShibolim(price)}. הזוכה בהגרלה: ${a.winner_name}.`
-          : `הזוכה: ${a.winner_name}, עם ההצעה הנמוכה ביותר: ${fmtShibolim(price)}.`;
+          ? `לא הוגשו הצעות, ולכן התורנות הוגרלה במחיר הייחוס, ${fmtShibolim(price)}. הזוכה בהגרלה: ${winnerName}.`
+          : `הזוכה: ${winnerName}, עם ההצעה הנמוכה ביותר: ${fmtShibolim(price)}.`;
     return {
       subject: a.method === 'forced' ? `שיבוץ כפוי: ${a.title}` : `המכרז נסגר: ${a.title}`,
       paragraphs: [
@@ -554,6 +587,51 @@ export function noticeContent(kind: NoticeKind, a: AuctionFacts, siteUrl: string
     subject: `תוצאת המכרז בוטלה: ${a.title}`,
     paragraphs: [hello, [`תוצאת המכרז על ${a.title} בוטלה, וכל העברות השיבולים שלו הוחזרו.`, ...(a.note ? [`סיבה: ${a.note}`] : [])]],
     link: site ? { label: 'היתרה שלך באתר', url: site } : null,
+  };
+}
+
+/** The closing notice of an auction with several winners: who won which place, how, and who pays. */
+function closedSeveral(a: AuctionFacts, winners: Winner[], site: string, hello: string[], timing: string[], r: Recipient): Content {
+  const total = winners.reduce((sum, w) => sum + w.priceCents, 0);
+  const payers = Math.max(a.pool_size - winners.length, 1);
+  const forcedRun = a.method === 'forced';
+  const how = (w: Winner) =>
+    w.method === 'forced' ? 'שיבוץ כפוי (פשיטת רגל), במחיר הייחוס' : w.method === 'lottery' ? 'בהגרלה, במחיר הייחוס' : 'עם הצעה';
+  const list = winners.map((w) => `${w.name}: ${fmtShibolim(w.priceCents)} (${how(w)})`);
+  const short = winners.length < a.seats ? [`אוישו ${winners.length} מתוך ${a.seats} מקומות: לא היו בפוטנציאל מספיק אנשים שיכולים לזכות.`] : [];
+  const mine = winners.find((w) => w.id === r.id);
+  if (mine) {
+    const outcome =
+      mine.method === 'forced'
+        ? `שובצת לאחד המקומות בלי מכרז, כי היית בפשיטת רגל. המחיר הוא מחיר הייחוס: ${fmtShibolim(mine.priceCents)}.`
+        : mine.method === 'lottery'
+          ? forcedRun
+            ? `בפוטנציאל היה מי שפושט רגל, ולכן לא נפתח מכרז. עלית בהגרלה על אחד המקומות, במחיר הייחוס: ${fmtShibolim(mine.priceCents)}.`
+            : `לא הוגשו מספיק הצעות לכל המקומות, ועלית בהגרלה על אחד מהם, במחיר הייחוס: ${fmtShibolim(mine.priceCents)}.`
+          : `זכית באחד מ-${a.seats} המקומות בתורנות, עם הצעה של ${fmtShibolim(mine.priceCents)}.`;
+    return {
+      subject: mine.method === 'forced' ? `שובצת: ${a.title}` : `זכית: ${a.title}`,
+      paragraphs: [
+        hello,
+        [a.title, outcome, ...timing],
+        ['כל הזוכים:', ...list, ...short],
+        [`הסכום שלך נכנס ליתרה שלך. ${payers} האנשים בפוטנציאל שלא זכו משלמים את הסכומים של כל הזוכים, בחלקים שווים.`],
+      ],
+      link: site ? { label: 'היתרה שלך באתר', url: site } : null,
+    };
+  }
+  return {
+    subject: forcedRun ? `שיבוץ כפוי: ${a.title}` : `המכרז נסגר: ${a.title}`,
+    paragraphs: [
+      hello,
+      [
+        forcedRun ? `התורנות ${a.title} שובצה בלי מכרז, כי בפוטנציאל היה מי שפושט רגל.` : `המכרז על ${a.title} נסגר, עם ${a.seats} זוכים.`,
+        ...timing,
+      ],
+      ['הזוכים:', ...list, ...short],
+      [`כל זוכה מקבל את הסכום שלו, ו-${payers} האנשים בפוטנציאל שלא זכו משלמים את סך כל הסכומים בחלקים שווים: כ-${fmtShibolim(Math.round(total / payers))} לאחד.`],
+    ],
+    link: site ? { label: 'היתרה והפירוט שלך באתר', url: site } : null,
   };
 }
 

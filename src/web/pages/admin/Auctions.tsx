@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AdminAuction, AdminUser, HandoverView, Lists, Me, PoolEntry, PoolList } from '../../../shared/types';
 import { api } from '../../api';
-import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, toLocalInput } from '../../format';
+import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, fromLocalInput, METHOD_LABEL, SEAT_METHOD_LABEL, toLocalInput } from '../../format';
 import { PoolListsManager, SavedListsBar } from '../../PoolLists';
 import { PriceGraph } from '../../PriceGraph';
 import { orderOf, type Person, toPeople, TransferList } from '../../TransferList';
@@ -119,7 +119,7 @@ function ExemptWarning({ names, confirmed, onConfirm, onRemove }: { names: strin
 }
 
 /** People in the new pool who cannot win: they pay their share, but cannot bid, be drawn or be forced. */
-function NoWinPicker({ pool, value, onChange }: { pool: Person[]; value: Set<number>; onChange: (v: Set<number>) => void }) {
+function NoWinPicker({ pool, value, seats, onChange }: { pool: Person[]; value: Set<number>; seats: number; onChange: (v: Set<number>) => void }) {
   const marked = pool.filter((p) => value.has(p.id));
   const options = pool.filter((p) => !value.has(p.id)).map((p) => ({ value: p.id, label: p.name }));
   return (
@@ -149,16 +149,21 @@ function NoWinPicker({ pool, value, onChange }: { pool: Person[]; value: Set<num
       {options.length > 0 && (
         <Select value="" onChange={(e) => e.target.value && onChange(new Set([...value, Number(e.target.value)]))} placeholder="סימון מישהו מהפוטנציאל…" options={options} />
       )}
-      {pool.length > 0 && marked.length >= pool.length && <ErrorBox error="צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות" />}
+      {pool.length > 0 && pool.length - marked.length < seats && (
+        <ErrorBox error={seats > 1 ? `צריך להשאיר בפוטנציאל לפחות ${seats} שיכולים לזכות` : 'צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות'} />
+      )}
     </div>
   );
 }
 
-function BankruptWarning({ names }: { names: string[] }) {
+function BankruptWarning({ names, seats }: { names: string[]; seats: number }) {
   if (!names.length) return null;
   return (
     <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
-      יש בפוטנציאל פושט רגל ({names.join(', ')}). לא ייפתח מכרז: התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר הייחוס.
+      יש בפוטנציאל פושט רגל ({names.join(', ')}). לא ייפתח מכרז:{' '}
+      {seats > 1
+        ? 'פושטי הרגל ישובצו מיד, הוותיק קודם, וכל מקום שנשאר יוגרל בין השאר. כולם במחיר הייחוס.'
+        : 'התורנות תשובץ מיד לפושט הרגל הוותיק ביותר, במחיר הייחוס.'}
     </p>
   );
 }
@@ -249,6 +254,11 @@ function NewAuction({
   const people = useMemo(() => toPeople(users, dutyTypeId), [users, dutyTypeId]);
   const [allowExempt, setAllowExempt] = useState(false);
   const [noWin, setNoWin] = useState<Set<number>>(new Set());
+  const [seatsText, setSeatsText] = useState('1');
+  const seats = Number(seatsText);
+  const seatsValid = Number.isInteger(seats) && seats >= 1 && seats <= 10;
+  const wanted = seatsValid ? seats : 1;
+  const minPool = Math.max(2, wanted + 1);
 
   // Switching the duty type can make people already picked exempt: they stay, under the exemption warning.
   const changeType = (id: number) => {
@@ -275,6 +285,7 @@ function NewAuction({
         deadline: fromLocalInput(deadline),
         openingPrice: Number(openingPrice),
         poolUserIds: pool.map((p) => p.id),
+        seats: wanted,
         allowExempt: exemptInPool.length > 0 && allowExempt,
         noWinUserIds: noWinInPool.map((p) => p.id),
       });
@@ -290,7 +301,7 @@ function NewAuction({
           ביטול
         </Button>
       </div>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="סוג תורנות">
           <Select value={dutyTypeId} onChange={(e) => changeType(Number(e.target.value))} options={types.map((t) => ({ value: t.id, label: t.name }))} />
         </Field>
@@ -308,6 +319,27 @@ function NewAuction({
           }`}
         >
           <Input type="number" inputMode="numeric" min={0} step={1} value={openingPrice} onChange={(e) => setOpeningPrice(e.target.value)} />
+        </Field>
+        <Field
+          label="מספר זוכים"
+          hint={
+            !seatsValid
+              ? 'מספר שלם בין 1 ל-10.'
+              : seats > 1
+                ? `${seats} ההצעות הנמוכות זוכות, וכל זוכה מקבל את ההצעה שלו. מי שלא זוכה משלם חלק שווה מהסכום.`
+                : 'כמה אנשים צריך לתורנות הזו.'
+          }
+        >
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={10}
+            step={1}
+            value={seatsText}
+            className={seatsValid ? '' : 'border-red-400'}
+            onChange={(e) => setSeatsText(e.target.value)}
+          />
         </Field>
       </div>
       <Field label="תיאור">
@@ -328,9 +360,9 @@ function NewAuction({
       <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <p className="font-medium">בחירת משתתפים</p>
-          <p className={`text-sm ${pool.length < 2 ? 'text-red-600' : 'text-gray-600'}`}>
+          <p className={`text-sm ${pool.length < minPool ? 'text-red-600' : 'text-gray-600'}`}>
             {everyone ? `לא נבחר אף אחד, אז כל ${pool.length} הזמינים ישתתפו` : `${pool.length} משתתפים`}
-            {pool.length < 2 && ' · צריך לפחות שניים'}
+            {pool.length < minPool && (wanted > 1 ? ` · צריך לפחות ${minPool}: ${wanted} זוכים ומי שמשלם להם` : ' · צריך לפחות שניים')}
           </p>
         </div>
         <p className="text-xs text-gray-500">
@@ -357,11 +389,13 @@ function NewAuction({
         onConfirm={setAllowExempt}
         onRemove={() => setSelected(new Set([...selected].filter((id) => !exemptInPool.some((p) => p.id === id))))}
       />
-      <NoWinPicker pool={pool} value={noWin} onChange={setNoWin} />
-      <BankruptWarning names={pool.filter((p) => p.bankrupt && !noWin.has(p.id)).map((p) => p.name)} />
+      <NoWinPicker pool={pool} value={noWin} seats={wanted} onChange={setNoWin} />
+      <BankruptWarning names={pool.filter((p) => p.bankrupt && !noWin.has(p.id)).map((p) => p.name)} seats={wanted} />
       <Button
         busy={busy === 'publish'}
-        disabled={pool.length < 2 || able < 1 || !type || !priceValid || !deadline || (exemptInPool.length > 0 && !allowExempt)}
+        disabled={
+          !seatsValid || pool.length < minPool || able < wanted || !type || !priceValid || !deadline || (exemptInPool.length > 0 && !allowExempt)
+        }
         onClick={() => void publish()}
       >
         {everyone ? `פרסום לכל הזמינים (${pool.length})` : `פרסום לנבחרים (${pool.length})`}
@@ -376,6 +410,7 @@ function whatsappText(a: AdminAuction): string {
   const link = `${window.location.origin}/`;
   return [
     `נפתח מכרז חדש בבורסת התורנויות: ${a.title} (${a.dutyTypeName})`,
+    a.seatsWanted > 1 ? `מספר זוכים: ${a.seatsWanted}. ${a.seatsWanted} ההצעות הנמוכות זוכות.` : '',
     a.dutyStart ? `ביצוע: ${fmtRange(a.dutyStart, a.dutyEnd)}` : '',
     `מועד אחרון להצעות: ${fmtDateTime(a.deadline)}`,
     `להגשת הצעה: ${link}`,
@@ -410,6 +445,13 @@ function AuctionCard({
   const [marking, setMarking] = useState(false);
   const able = a.pool.filter((p) => !p.noWin);
   const allBid = able.length > 0 && able.every((p) => p.hasBid);
+  const several = a.seatsWanted > 1;
+  const winningNow = able
+    .filter((p) => p.bid !== null)
+    .map((p) => p.bid as number)
+    .sort((x, y) => x - y)
+    .slice(0, a.seatsWanted);
+  const winners = new Set(a.seats.map((s) => s.winnerId));
   const msLeft = Date.parse(a.deadline) - Date.now();
   const sortedPool = useMemo(
     () =>
@@ -446,6 +488,7 @@ function AuctionCard({
           <h3 className="text-lg font-semibold">{a.title}</h3>
           <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
             <Badge>{a.dutyTypeName}</Badge>
+            {several && <Badge tone="green">{a.seatsWanted} זוכים</Badge>}
             {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
             {a.openingPrice !== null && <span>מחיר פתיחה (מקסימום): {fmtNum(a.openingPrice)}</span>}
           </div>
@@ -464,16 +507,39 @@ function AuctionCard({
 
       {a.status === 'open' ? (
         <p className="text-sm">
-          הצעה נמוכה: <b>{a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · הגישו {a.bidCount} מתוך {able.length}
+          {several ? 'הצעות זוכות כרגע' : 'הצעה נמוכה'}:{' '}
+          <b>{several ? (winningNow.length ? winningNow.map((v) => fmtNum(v)).join(' · ') : 'אין') : a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · הגישו{' '}
+          {a.bidCount} מתוך {able.length}
           {a.pool.length > able.length && ` (ועוד ${a.pool.length - able.length} שלא יכולים לזכות)`} · מועד אחרון {fmtDateTime(a.deadline)}
         </p>
+      ) : a.status !== 'cancelled' && several ? (
+        <div className="space-y-1 text-sm">
+          <p className="text-gray-600">
+            {a.seats.length} זוכים · {fmtDateTime(a.closedAt)}
+          </p>
+          <ul className="space-y-0.5">
+            {a.seats.map((s) => (
+              <li key={s.seat}>
+                <b className={a.status === 'void' ? 'line-through' : ''}>{s.winnerName}</b> · {fmtNum(s.price)} שיבולים
+                {s.method !== 'auction' && ` (${SEAT_METHOD_LABEL[s.method]})`}
+                {a.status === 'closed' && s.holderId !== s.winnerId && (
+                  <>
+                    {' '}
+                    · מבצע אחרי העברה: <b>{s.holderName}</b>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          {a.status === 'closed' && a.note && <p className="text-amber-700">{a.note}</p>}
+        </div>
       ) : a.status !== 'cancelled' ? (
         <p className="text-sm">
-          זוכה: <b>{a.winnerName}</b> · {fmtNum(a.price)} שיבולים · {fmtDateTime(a.closedAt)}
-          {a.status === 'closed' && a.holderId !== a.winnerId && (
+          זוכה: <b>{a.seats[0]?.winnerName ?? '—'}</b> · {fmtNum(a.seats[0]?.price)} שיבולים · {fmtDateTime(a.closedAt)}
+          {a.status === 'closed' && a.seats[0] && a.seats[0].holderId !== a.seats[0].winnerId && (
             <>
               {' '}
-              · מבצע אחרי העברה: <b>{a.holderName}</b>
+              · מבצע אחרי העברה: <b>{a.seats[0].holderName}</b>
             </>
           )}
         </p>
@@ -521,7 +587,7 @@ function AuctionCard({
                   ביטול הסימון
                 </button>
               )}
-              {p.userId === a.winnerId && <span className="text-xs text-emerald-700">זוכה</span>}
+              {winners.has(p.userId) && <span className="text-xs text-emerald-700">זוכה</span>}
             </li>
           ))}
         </ul>
@@ -618,8 +684,8 @@ function AuctionCard({
           users={users}
           busy={busy === 'reassign'}
           onClose={() => setReassigning(false)}
-          onConfirm={(userId) =>
-            void act('reassign', `/api/admin/auctions/${a.id}/reassign`, { userId }, 'התורנות הועברה').then((ok) => ok && setReassigning(false))
+          onConfirm={(userId, seat) =>
+            void act('reassign', `/api/admin/auctions/${a.id}/reassign`, { userId, seat }, 'התורנות הועברה').then((ok) => ok && setReassigning(false))
           }
         />
       )}
@@ -642,7 +708,7 @@ function NoWinDialog({ a, onClose, onSaved }: { a: AdminAuction; onClose: () => 
   const able = a.pool.filter((p) => !p.noWin);
   const chosen = able.find((p) => String(p.userId) === userId);
   const options = able.map((p) => ({ value: p.userId, label: `${p.name}${p.bid !== null ? ` · הציע ${fmtNum(p.bid)}` : ''}` }));
-  const lastOne = able.length <= 1;
+  const lastOne = able.length <= a.seatsWanted;
   return (
     <Modal title="סימון: לא יכול לזכות" onClose={onClose}>
       <div className="space-y-4">
@@ -659,7 +725,9 @@ function NoWinDialog({ a, onClose, onSaved }: { a: AdminAuction; onClose: () => 
         {chosen && chosen.bid !== null && (
           <p className="text-sm text-amber-700">ההצעה שלו ({fmtNum(chosen.bid)}) תימחק, והמחיקה תירשם בשינויים שהצוות עשה בהצעות.</p>
         )}
-        {lastOne && <ErrorBox error="צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות" />}
+        {lastOne && (
+          <ErrorBox error={a.seatsWanted > 1 ? `צריך להשאיר בפוטנציאל לפחות ${a.seatsWanted} שיכולים לזכות` : 'צריך להשאיר בפוטנציאל לפחות מי שיכול לזכות'} />
+        )}
         <div className="flex gap-2">
           <Button
             busy={busy === 'mark'}
@@ -721,6 +789,7 @@ function EditPool({
   const losingBids = a.pool.filter((p) => remove.includes(p.userId) && p.hasBid).length;
   const finalSize = original.size + add.length - remove.length;
   const finalAble = a.pool.filter((p) => !p.noWin && !remove.includes(p.userId)).length + add.length;
+  const minPool = Math.max(2, a.seatsWanted + 1);
   const addedExempt = people.filter((p) => p.exempt && add.includes(p.id));
   const [allowExempt, setAllowExempt] = useState(false);
 
@@ -745,8 +814,12 @@ function EditPool({
           {add.length} נוספים · {remove.length} מוסרים
           {losingBids > 0 && <span className="text-amber-700"> · {losingBids} מהמוסרים כבר הגישו הצעה, והיא תימחק</span>}
         </p>
-        {finalSize < 2 && <ErrorBox error="בפוטנציאל צריכים להישאר לפחות שני אנשים" />}
-        {finalSize >= 2 && finalAble < 1 && <ErrorBox error="בפוטנציאל צריך להישאר לפחות מי שיכול לזכות" />}
+        {finalSize < minPool && (
+          <ErrorBox error={a.seatsWanted > 1 ? `בפוטנציאל צריכים להישאר לפחות ${minPool} אנשים: ${a.seatsWanted} זוכים ומי שמשלם להם` : 'בפוטנציאל צריכים להישאר לפחות שני אנשים'} />
+        )}
+        {finalSize >= minPool && finalAble < a.seatsWanted && (
+          <ErrorBox error={a.seatsWanted > 1 ? `בפוטנציאל צריכים להישאר לפחות ${a.seatsWanted} שיכולים לזכות` : 'בפוטנציאל צריך להישאר לפחות מי שיכול לזכות'} />
+        )}
         <ExemptWarning
           names={addedExempt.map((p) => p.name)}
           confirmed={allowExempt}
@@ -755,7 +828,7 @@ function EditPool({
         />
         <div className="flex gap-2">
           <Button
-            disabled={finalSize < 2 || finalAble < 1 || (remove.length === 0 && add.length === 0) || (addedExempt.length > 0 && !allowExempt)}
+            disabled={finalSize < minPool || finalAble < a.seatsWanted || (remove.length === 0 && add.length === 0) || (addedExempt.length > 0 && !allowExempt)}
             busy={busy === 'save'}
             onClick={() =>
               void run(
@@ -789,8 +862,8 @@ const HANDOVER_STATUS: Record<HandoverView['status'], { label: string; tone: 'gr
   undone: { label: 'בוטלה על ידי אחראי', tone: 'red' },
 };
 
-function handoverText(h: HandoverView): string {
-  const money = `${fmtNum(h.price)} שיבולים${h.bonus > 0 ? ` ובונוס ${fmtNum(h.bonus)}` : ''}`;
+function handoverText(h: HandoverView, several: boolean): string {
+  const money = `${several ? `מקום ${h.seat}, ` : ''}${fmtNum(h.price)} שיבולים${h.bonus > 0 ? ` ובונוס ${fmtNum(h.bonus)}` : ''}`;
   if (h.status === 'open') return h.targetId ? `בקשה אישית מ${h.fromName} ל${h.targetName} (${money})` : `מחפשים מחליף ל${h.fromName} בלוח (${money})`;
   if (h.status === 'declined') return `הבקשה מ${h.fromName} ל${h.targetName} נדחתה`;
   if (h.status === 'expired') return `ההצעה של ${h.fromName} פגה כשהתורנות התחילה`;
@@ -806,7 +879,7 @@ function Handovers({ a, busy, onUndo, onCancel }: { a: AdminAuction; busy: strin
         <div key={h.id} className="flex flex-wrap items-center justify-between gap-2">
           <span>
             <span className="text-xs text-gray-400">{fmtDateTime(h.decidedAt ?? h.createdAt)} · </span>
-            {handoverText(h)}
+            {handoverText(h, a.seatsWanted > 1)}
           </span>
           <span className="flex items-center gap-1">
             <Badge tone={HANDOVER_STATUS[h.status].tone}>{h.status === 'open' && h.targetId ? 'מחכה לתשובה' : HANDOVER_STATUS[h.status].label}</Badge>
@@ -815,7 +888,7 @@ function Handovers({ a, busy, onUndo, onCancel }: { a: AdminAuction; busy: strin
                 ביטול
               </Button>
             )}
-            {h.status === 'done' && a.status === 'closed' && h.toId === a.holderId && (
+            {h.status === 'done' && a.status === 'closed' && h.toId === a.seats.find((s) => s.seat === h.seat)?.holderId && (
               <Button size="sm" kind="danger" busy={busy === `undo-${h.id}`} onClick={() => onUndo(h)}>
                 ביטול ההעברה
               </Button>
@@ -838,28 +911,42 @@ function ReassignDialog({
   users: AdminUser[];
   busy: boolean;
   onClose: () => void;
-  onConfirm: (userId: number) => void;
+  onConfirm: (userId: number, seat: number) => void;
 }) {
   const [userId, setUserId] = useState('');
+  const [seatNo, setSeatNo] = useState(a.seats[0]?.seat ?? 1);
+  const seat = a.seats.find((s) => s.seat === seatNo) ?? a.seats[0];
   const inPool = new Set(a.pool.map((p) => p.userId));
   const marked = new Set(a.pool.filter((p) => p.noWin).map((p) => p.userId));
+  // Nobody does two places of the same duty: whoever holds a place now is not offered.
+  const holders = new Set(a.seats.map((s) => s.holderId));
   const options = toPeople(users, a.dutyTypeId)
-    .filter((p) => p.id !== a.holderId)
+    .filter((p) => !holders.has(p.id))
     .map((p) => ({
       value: p.id,
       label: `${p.name}${inPool.has(p.id) ? '' : ' · לא בפוטנציאל'}${marked.has(p.id) ? ' · סומן: לא יכול לזכות' : ''}${p.exempt ? ' · פטור מהסוג' : ''}`,
     }));
+  if (!seat) return null;
   return (
     <Modal title="העברת התורנות" onClose={onClose}>
       <div className="space-y-4">
+        {a.seats.length > 1 && (
+          <Field label="איזה מקום">
+            <Select
+              value={seatNo}
+              onChange={(e) => setSeatNo(Number(e.target.value))}
+              options={a.seats.map((s) => ({ value: s.seat, label: `${s.holderName} · ${fmtNum(s.price)} שיבולים` }))}
+            />
+          </Field>
+        )}
         <p className="text-sm text-gray-600">
-          התורנות עוברת מ{a.holderName} עם המחיר שלה: {fmtNum(a.price)} שיבולים יעברו מ{a.holderName} למי שתבחר. שניהם יקבלו מייל, והפעולה
-          תירשם ביומן עם השם שלך. אפשר לבחור כל משתמש פעיל, גם מחוץ לפוטנציאל.
+          התורנות עוברת מ{seat.holderName} עם המחיר שלה: {fmtNum(seat.price)} שיבולים יעברו מ{seat.holderName} למי שתבחר. שניהם יקבלו מייל,
+          והפעולה תירשם ביומן עם השם שלך. אפשר לבחור כל משתמש פעיל, גם מחוץ לפוטנציאל.
         </p>
         <Field label="למי">
           <Select value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="בחירה" options={options} />
         </Field>
-        <Button busy={busy} disabled={!userId} onClick={() => onConfirm(Number(userId))}>
+        <Button busy={busy} disabled={!userId} onClick={() => onConfirm(Number(userId), seat.seat)}>
           העברה
         </Button>
       </div>

@@ -344,7 +344,32 @@ const V14: string[] = [
   )`,
 ];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
+// v15: an auction can have several winners (a duty that needs two people): `seats` is how many. Each place filled is a
+// row in auction_seats: who won it, how (bid, draw, forced) and at what price, and who does it now (assignee_id, after
+// a handover). Results now live there; the auction row's own winner, price and assignee are kept for old rows only, and
+// are copied in as seat 1. A handover names the place it moves, and each place has at most one open offer. lock stamps
+// a place while a handover batch moves it.
+const V15: string[] = [
+  `ALTER TABLE auctions ADD COLUMN seats INTEGER NOT NULL DEFAULT 1`,
+  `CREATE TABLE IF NOT EXISTS auction_seats (
+    auction_id TEXT NOT NULL REFERENCES auctions(id),
+    seat INTEGER NOT NULL,
+    method TEXT NOT NULL CHECK (method IN ('auction','forced','lottery')),
+    winner_id INTEGER NOT NULL REFERENCES users(id),
+    assignee_id INTEGER REFERENCES users(id),
+    price_cents INTEGER NOT NULL,
+    lock TEXT,
+    PRIMARY KEY (auction_id, seat)
+  )`,
+  `CREATE INDEX IF NOT EXISTS auction_seats_holder ON auction_seats(COALESCE(assignee_id, winner_id))`,
+  `INSERT OR IGNORE INTO auction_seats (auction_id, seat, method, winner_id, assignee_id, price_cents)
+   SELECT id, 1, COALESCE(method, 'auction'), winner_id, assignee_id, COALESCE(price_cents, 0) FROM auctions WHERE winner_id IS NOT NULL`,
+  `ALTER TABLE handovers ADD COLUMN seat INTEGER NOT NULL DEFAULT 1`,
+  `DROP INDEX IF EXISTS handovers_one_open`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS handovers_one_open ON handovers(auction_id, seat) WHERE status = 'open'`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15];
 
 let ready: Promise<void> | null = null;
 

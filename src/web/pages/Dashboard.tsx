@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClosedAuctionView, Dashboard as DashboardData, OpenAuctionView } from '../../shared/types';
 import { api } from '../api';
-import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, METHOD_LABEL } from '../format';
+import { fmtCountdown, fmtDateTime, fmtNum, fmtRange, METHOD_LABEL, SEAT_METHOD_LABEL } from '../format';
 import { MyOffer, OfferModal, SwapCard } from '../Handovers';
 import { PriceGraph } from '../PriceGraph';
 import { Badge, Button, Card, Empty, ErrorBox, Input, Loading, Section, useAction } from '../ui';
@@ -101,14 +101,17 @@ export function Dashboard({ onBalanceChange }: { onBalanceChange: () => Promise<
             {data.myDuties.map((a) => {
               const offer = data.handovers.mine.find((h) => h.auctionId === a.id);
               const started = a.dutyStart !== null && Date.parse(a.dutyStart) <= now;
+              const mine = a.seats.find((s) => s.seat === a.mySeat);
+              const others = a.seats.filter((s) => s.seat !== a.mySeat).map((s) => s.holderName);
               return (
                 <Card key={a.id} className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <p className="font-semibold">{a.title}</p>
                       <p className="text-sm text-gray-500">{fmtRange(a.dutyStart, a.dutyEnd) || 'ללא מועד'}</p>
+                      {others.length > 0 && <p className="text-sm text-gray-500">יחד איתך: {others.join(', ')}</p>}
                     </div>
-                    <Badge tone="green">+{fmtNum(a.price)} שיבולים</Badge>
+                    <Badge tone="green">+{fmtNum(mine?.price)} שיבולים</Badge>
                   </div>
                   {offer ? (
                     <MyOffer h={offer} onDone={load} />
@@ -153,7 +156,8 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
   const overCap = value !== null && a.openingPrice !== null && value > a.openingPrice;
   const invalid = value === null || !Number.isInteger(value) || value < 0 || tooHigh || overCap;
   const maxBid = Math.min(a.myBid === null ? Infinity : a.myBid - 1, a.openingPrice ?? Infinity);
-  const payers = a.poolSize - 1;
+  const several = a.seats > 1;
+  const payers = a.poolSize - a.seats;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,6 +181,7 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
           <Badge>{a.dutyTypeName}</Badge>
+          {several && <Badge tone="green">{a.seats} זוכים</Badge>}
           {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
         </div>
         {a.description && <p className="whitespace-pre-line text-sm text-gray-600">{a.description}</p>}
@@ -188,8 +193,14 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
 
       <div className="grid grid-cols-3 gap-2 rounded-xl bg-gray-50 p-3 text-center">
         <div>
-          <p className="text-xs text-gray-500">ההצעה הנמוכה כרגע</p>
-          <p className="text-2xl font-bold text-emerald-700">{a.lowest === null ? '—' : fmtNum(a.lowest)}</p>
+          <p className="text-xs text-gray-500">{several ? 'ההצעות הזוכות כרגע' : 'ההצעה הנמוכה כרגע'}</p>
+          {several ? (
+            <p className={`font-bold text-emerald-700 ${a.seats > 2 ? 'text-lg' : 'text-2xl'}`}>
+              {a.winning.length ? a.winning.map((v) => fmtNum(v)).join(' · ') : '—'}
+            </p>
+          ) : (
+            <p className="text-2xl font-bold text-emerald-700">{a.lowest === null ? '—' : fmtNum(a.lowest)}</p>
+          )}
         </div>
         <div>
           <p className="text-xs text-gray-500">ההצעה שלי</p>
@@ -224,12 +235,12 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
         <p className="text-sm">
           {a.tied ? (
             <Badge tone="amber" wrap>
-              שוויון במקום הראשון: בשוויון זוכה מי שביצע פחות תורנויות
+              {several ? 'שוויון על המקום האחרון' : 'שוויון במקום הראשון'}: בשוויון זוכה מי שביצע פחות תורנויות
             </Badge>
           ) : a.leading ? (
-            <Badge tone="green">אתה מוביל כרגע</Badge>
+            <Badge tone="green">{several ? `ההצעה שלך בין ${a.seats} הזוכות כרגע` : 'אתה מוביל כרגע'}</Badge>
           ) : (
-            <Badge>מישהו הציע פחות ממך</Badge>
+            <Badge>{several ? `ההצעה שלך לא בין ${a.seats} הזוכות כרגע` : 'מישהו הציע פחות ממך'}</Badge>
           )}
         </p>
       )}
@@ -258,8 +269,12 @@ function OpenAuctionCard({ a, now, onUpdate }: { a: OpenAuctionView; now: number
               : tooHigh
               ? 'אפשר רק להוריד הצעה, לא להעלות.'
               : value !== null && !invalid && payers > 0
-                ? `אם תזכה ב-${fmtNum(value)}, כל אחד מ-${payers} האחרים ישלם כ-${fmtNum(Math.round((value / payers) * 100) / 100)}.`
-                : 'מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. אפשר רק להוריד.'}
+                ? several
+                  ? `אם תזכה, תקבל ${fmtNum(value)} שיבולים. מי שלא זוכה (${payers} אנשים) משלם את הסכומים של כל הזוכים בחלקים שווים.`
+                  : `אם תזכה ב-${fmtNum(value)}, כל אחד מ-${payers} האחרים ישלם כ-${fmtNum(Math.round((value / payers) * 100) / 100)}.`
+                : several
+                  ? `מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. ${a.seats} ההצעות הנמוכות זוכות, וכל זוכה מקבל את ההצעה שלו. אפשר רק להוריד.`
+                  : 'מגישים את הסכום הנמוך ביותר שתסכים לקבל על התורנות. אפשר רק להוריד.'}
           </p>
         </form>
       )}
@@ -290,19 +305,50 @@ export function ClosedCard({ a }: { a: ClosedAuctionView }) {
       <div className="mt-auto border-t border-gray-100 pt-2 text-sm">
         {a.status === 'cancelled' ? (
           <p className="text-gray-500">{a.note ?? 'המכרז בוטל'}</p>
+        ) : a.seatsWanted > 1 ? (
+          <>
+            <p className="text-gray-500">
+              {a.seatsWanted} זוכים{a.method === 'auction' && ` · ${a.bidCount} הצעות`}
+              {a.method === 'forced' && ` · ${METHOD_LABEL.forced}`}
+            </p>
+            <ul className="space-y-0.5">
+              {a.seats.map((s) => (
+                <li key={s.seat}>
+                  <span className={`font-semibold ${a.status === 'void' ? 'line-through' : ''}`}>{s.winnerName}</span>
+                  <span className="text-gray-500">
+                    {' '}
+                    · {fmtNum(s.price)} שיבולים{s.method !== 'auction' && ` (${SEAT_METHOD_LABEL[s.method]})`}
+                  </span>
+                  {a.status === 'closed' && s.holderId !== s.winnerId && (
+                    <span className="text-gray-500">
+                      {' '}
+                      · הועברה ל<span className="font-semibold text-gray-900">{s.holderName}</span>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {a.status === 'closed' && a.note && <p className="text-xs text-amber-700">{a.note}</p>}
+            {a.status === 'void' && a.note && <p className="text-xs text-red-600">{a.note}</p>}
+            {a.method === 'auction' && (
+              <div className="pt-2">
+                <PriceGraph auctionId={a.id} />
+              </div>
+            )}
+          </>
         ) : (
           <>
             <p>
               <span className="text-gray-500">זוכה: </span>
-              <span className={`font-semibold ${a.status === 'void' ? 'line-through' : ''}`}>{a.winnerName ?? '—'}</span>
+              <span className={`font-semibold ${a.status === 'void' ? 'line-through' : ''}`}>{a.seats[0]?.winnerName ?? '—'}</span>
             </p>
-            {a.status === 'closed' && a.holderId !== a.winnerId && (
+            {a.status === 'closed' && a.seats[0] && a.seats[0].holderId !== a.seats[0].winnerId && (
               <p className="text-gray-500">
-                התורנות הועברה ל<span className="font-semibold text-gray-900">{a.holderName}</span>
+                התורנות הועברה ל<span className="font-semibold text-gray-900">{a.seats[0].holderName}</span>
               </p>
             )}
             <p className="text-gray-500">
-              מחיר זכייה: {fmtNum(a.price)} שיבולים
+              מחיר זכייה: {fmtNum(a.seats[0]?.price)} שיבולים
               {a.method && a.method !== 'auction' && ` (${METHOD_LABEL[a.method]})`}
               {a.method === 'auction' && ` · ${a.bidCount} הצעות`}
             </p>

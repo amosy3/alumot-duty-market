@@ -45,5 +45,6 @@ export const BANKRUPTCY_REFRESH = `UPDATE users SET bankrupt_since = CASE
   WHERE status = 'active'`;
 
 export const BALANCE_SQL = `COALESCE((SELECT SUM(l.amount_cents) FROM ledger l WHERE l.user_id = u.id), 0)`;
-/** Duties a person holds: the winner, or whoever took the duty over in a handover. */
-export const DUTIES_SQL = `(SELECT COUNT(*) FROM auctions w WHERE COALESCE(w.assignee_id, w.winner_id) = u.id AND w.status = 'closed')`;
+/** Duties a person holds: places they won, or took over in a handover, in auctions that closed. */
+export const DUTIES_SQL = `(SELECT COUNT(*) FROM auction_seats s JOIN auctions w ON w.id = s.auction_id
+  WHERE COALESCE(s.assignee_id, s.winner_id) = u.id AND w.status = 'closed')`;

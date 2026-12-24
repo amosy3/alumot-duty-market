@@ -23,8 +23,21 @@ export interface Transfer {
   kind: 'win' | 'share';
 }
 
+export type Method = 'auction' | 'forced' | 'lottery';
+
+/** One place filled: who got it, at what price, and how. */
+export interface SeatResult {
+  userId: number;
+  priceCents: number;
+  method: Method;
+}
+
 export interface Outcome {
-  method: 'auction' | 'forced' | 'lottery';
+  /** How the auction as a whole was decided: by bids when any place went to a bid, else by draw, or forced. */
+  method: Method;
+  /** The places filled, in order: seat 1 first. Fewer than asked for only when the pool could not fill them all. */
+  seats: SeatResult[];
+  /** Seat 1, for the common case of one winner. */
   winnerId: number;
   priceCents: number;
   transfers: Transfer[];
@@ -32,6 +45,8 @@ export interface Outcome {
 
 export const GRANT_CENTS = 10_000; // landing grant: 100 shibolim
 export const MIN_POOL = 2;
+/** The most winners one auction can have. */
+export const MAX_SEATS = 10;
 
 /** The members who may win: everyone but those staff marked unable to. */
 export const ableToWin = (pool: PoolMember[]) => pool.filter((p) => p.canWin !== false);
@@ -83,60 +98,113 @@ export function splitPayment(priceCents: number, winnerId: number, pool: PoolMem
 }
 
 /**
- * Forced allocation, checked when an auction is published.
- * If anyone in the pool who may win is bankrupt, the longest-bankrupt of them is assigned
- * (ties: fewest duties, then random) at the reference price. Otherwise null. Everyone in the pool pays.
+ * Several winners: each gets their own price, and everyone in the pool who did not win pays an equal share of the
+ * total. Winners do not pay for each other. Extra cents fall on the payers with the highest balances, as above.
  */
-export function resolveForced(pool: PoolMember[], refPriceCents: number, rng: Rng): Outcome | null {
-  const bankrupt = ableToWin(pool).filter((p) => p.bankruptSince !== null);
-  if (bankrupt.length === 0) return null;
-  const earliest = bankrupt.map((p) => p.bankruptSince as string).sort()[0];
-  const oldest = bankrupt.filter((p) => p.bankruptSince === earliest);
-  const chosen = breakTie(oldest, rng);
-  return {
-    method: 'forced',
-    winnerId: chosen.userId,
-    priceCents: refPriceCents,
-    transfers: splitPayment(refPriceCents, chosen.userId, pool),
-  };
+export function splitPayments(seats: SeatResult[], pool: PoolMember[]): Transfer[] {
+  const winners = new Set(seats.map((s) => s.userId));
+  const payers = pool.filter((p) => !winners.has(p.userId));
+  if (payers.length === 0) throw new Error('Someone in the pool has to pay.');
+  const total = seats.reduce((sum, s) => sum + s.priceCents, 0);
+  const base = Math.floor(total / payers.length);
+  let remainder = total - base * payers.length;
+  const ordered = [...payers].sort((a, b) => b.balanceCents - a.balanceCents || a.userId - b.userId);
+  const transfers: Transfer[] = seats.map((s) => ({ userId: s.userId, amountCents: s.priceCents, kind: 'win' as const }));
+  for (const p of ordered) {
+    const extra = remainder > 0 ? 1 : 0;
+    remainder -= extra;
+    const pay = base + extra;
+    if (pay > 0) transfers.push({ userId: p.userId, amountCents: -pay, kind: 'share' });
+  }
+  return transfers;
+}
+
+/** How many places a pool can fill: no more than asked, than may win, and leaving at least one person to pay. */
+export const fillable = (pool: PoolMember[], seats: number) => Math.max(0, Math.min(seats, ableToWin(pool).length, pool.length - 1));
+
+function outcomeOf(method: Method, seats: SeatResult[], pool: PoolMember[]): Outcome {
+  return { method, seats, winnerId: seats[0].userId, priceCents: seats[0].priceCents, transfers: splitPayments(seats, pool) };
+}
+
+/** Draws people for the places left, at the reference price: from those who may win and have no place yet. */
+function drawRest(able: PoolMember[], taken: SeatResult[], count: number, refPriceCents: number, rng: Rng): SeatResult[] {
+  const drawn: SeatResult[] = [];
+  let left = able.filter((p) => !taken.some((s) => s.userId === p.userId)).sort((a, b) => a.userId - b.userId);
+  while (drawn.length < count && left.length > 0) {
+    const p = pickOne(left, rng);
+    drawn.push({ userId: p.userId, priceCents: refPriceCents, method: 'lottery' });
+    left = left.filter((x) => x.userId !== p.userId);
+  }
+  return drawn;
 }
 
 /**
- * Closing an auction. Lowest bid wins (ties: fewest duties, then random).
- * No bids: a random pool member is assigned at the reference price.
- * Only members who may win count: bids from people outside the pool, or marked unable to win, are ignored, and the
- * draw is among those who may win. Everyone else in the pool, marked or not, pays an equal share.
+ * Forced allocation, checked when an auction is published.
+ * If anyone in the pool who may win is bankrupt, there is no auction: the bankrupt take the places first, longest
+ * bankrupt first (ties: fewest duties, then random), at the reference price. Places still open are drawn among the
+ * others who may win, at the same price. With nobody bankrupt, null. Everyone who did not get a place pays.
  */
-export function resolveClose(pool: PoolMember[], bids: BidEntry[], refPriceCents: number, rng: Rng): Outcome {
+export function resolveForced(pool: PoolMember[], refPriceCents: number, rng: Rng, seats = 1): Outcome | null {
+  const able = ableToWin(pool);
+  let bankrupt = able.filter((p) => p.bankruptSince !== null);
+  if (bankrupt.length === 0) return null;
+  const room = fillable(pool, seats);
+  const taken: SeatResult[] = [];
+  while (taken.length < room && bankrupt.length > 0) {
+    const earliest = bankrupt.map((p) => p.bankruptSince as string).sort()[0];
+    const chosen = breakTie(
+      bankrupt.filter((p) => p.bankruptSince === earliest),
+      rng,
+    );
+    taken.push({ userId: chosen.userId, priceCents: refPriceCents, method: 'forced' });
+    bankrupt = bankrupt.filter((p) => p.userId !== chosen.userId);
+  }
+  return outcomeOf('forced', [...taken, ...drawRest(able, taken, room - taken.length, refPriceCents, rng)], pool);
+}
+
+/**
+ * Closing an auction for `seats` places. The lowest bids win, one place each (ties: fewest duties, then random), and
+ * each winner gets their own bid. Places left without a bid are drawn among the rest at the reference price; with no
+ * bids at all, every place is drawn. Only members who may win count: bids from people outside the pool, or marked
+ * unable to win, are ignored, and draws are among those who may win. Everyone in the pool who did not win, marked or
+ * not, pays an equal share of the winners' total.
+ */
+export function resolveClose(pool: PoolMember[], bids: BidEntry[], refPriceCents: number, rng: Rng, seats = 1): Outcome {
   if (pool.length < MIN_POOL) throw new Error('A pool needs at least two members.');
   const able = ableToWin(pool);
   if (able.length === 0) throw new Error('Nobody in the pool may win.');
+  const room = fillable(pool, seats);
   const members = new Map(able.map((p) => [p.userId, p]));
-  const valid = bids.filter((b) => members.has(b.userId));
-  if (valid.length > 0) {
-    const lowest = Math.min(...valid.map((b) => b.amount));
-    const candidates = valid.filter((b) => b.amount === lowest).map((b) => members.get(b.userId) as PoolMember);
-    const winner = breakTie(candidates, rng);
-    const priceCents = lowest * 100;
-    return { method: 'auction', winnerId: winner.userId, priceCents, transfers: splitPayment(priceCents, winner.userId, pool) };
+  let left = bids.filter((b) => members.has(b.userId));
+  const won: SeatResult[] = [];
+  while (won.length < room && left.length > 0) {
+    const lowest = Math.min(...left.map((b) => b.amount));
+    const winner = breakTie(
+      left.filter((b) => b.amount === lowest).map((b) => members.get(b.userId) as PoolMember),
+      rng,
+    );
+    won.push({ userId: winner.userId, priceCents: lowest * 100, method: 'auction' });
+    left = left.filter((b) => b.userId !== winner.userId);
   }
-  const sorted = [...able].sort((a, b) => a.userId - b.userId);
-  const winner = pickOne(sorted, rng);
-  return {
-    method: 'lottery',
-    winnerId: winner.userId,
-    priceCents: refPriceCents,
-    transfers: splitPayment(refPriceCents, winner.userId, pool),
-  };
+  const all = [...won, ...drawRest(able, won, room - won.length, refPriceCents, rng)];
+  return outcomeOf(won.length > 0 ? 'auction' : 'lottery', all, pool);
 }
 
-/** What one user sees in an open auction: the lowest bid, their own bid, and whether they lead. */
-export function standing(bids: BidEntry[], userId: number) {
-  const lowest = bids.length ? Math.min(...bids.map((b) => b.amount)) : null;
+/**
+ * What one user sees in an open auction for `seats` places: the lowest bid, the bids that would win now, their own
+ * bid, whether it would win now, and whether it shares the last winning amount with more people than places left.
+ */
+export function standing(bids: BidEntry[], userId: number, seats = 1) {
+  const sorted = bids.map((b) => b.amount).sort((a, b) => a - b);
+  const winning = sorted.slice(0, seats);
+  const lowest = sorted.length ? sorted[0] : null;
   const mine = bids.find((b) => b.userId === userId) ?? null;
-  const atLowest = lowest === null ? 0 : bids.filter((b) => b.amount === lowest).length;
-  const leading = mine !== null && mine.amount === lowest;
-  return { lowest, myBid: mine ? mine.amount : null, leading, tied: leading && atLowest > 1 };
+  const cutoff = sorted.length >= seats ? sorted[seats - 1] : null;
+  const leading = mine !== null && (cutoff === null || mine.amount <= cutoff);
+  const below = cutoff === null ? 0 : sorted.filter((a) => a < cutoff).length;
+  const atCutoff = cutoff === null ? 0 : sorted.filter((a) => a === cutoff).length;
+  const tied = leading && cutoff !== null && mine.amount === cutoff && atCutoff > seats - below;
+  return { lowest, winning, myBid: mine ? mine.amount : null, leading, tied };
 }
 
 /** Values above mean + k standard deviations (population SD). Empty when everyone is equal. */

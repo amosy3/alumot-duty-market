@@ -1,4 +1,5 @@
 // Duty handovers. Whoever holds a duty can pass it to someone from the auction's pool, until the duty starts.
+// With several winners, each place moves on its own, and nobody holds two places of the same auction.
 // The duty moves with the price paid for it, plus an optional bonus from the giver (the one exception to
 // "no transfers"). A personal request goes to one person; an offer on the swap board goes to the whole pool,
 // and the first to accept takes it. Staff are told by email and can reassign a duty or undo a handover.
@@ -17,16 +18,25 @@ interface Duty {
   duty_type_id: number;
   duty_start: string | null;
   status: string;
-  price_cents: number | null;
-  holder_id: number | null;
+  seat: number;
+  price_cents: number;
+  holder_id: number;
 }
 
-async function loadDuty(db: D1Database, auctionId: string): Promise<Duty> {
-  const a = await first<Duty>(
-    db,
-    `SELECT id, title, duty_type_id, duty_start, status, price_cents, COALESCE(assignee_id, winner_id) AS holder_id FROM auctions WHERE id = ?`,
-    auctionId,
-  );
+const DUTY_SELECT = `SELECT a.id, a.title, a.duty_type_id, a.duty_start, a.status, s.seat, s.price_cents, COALESCE(s.assignee_id, s.winner_id) AS holder_id
+  FROM auctions a JOIN auction_seats s ON s.auction_id = a.id`;
+
+/** The place this user holds in the auction. */
+async function myPlace(db: D1Database, user: UserRow, auctionId: string): Promise<Duty> {
+  const a = await first<Duty>(db, `${DUTY_SELECT} WHERE a.id = ? AND COALESCE(s.assignee_id, s.winner_id) = ?`, auctionId, user.id);
+  if (a) return a;
+  if (!(await first(db, `SELECT 1 FROM auctions WHERE id = ?`, auctionId))) throw notFound('התורנות לא נמצאה');
+  throw forbidden('התורנות הזו לא אצלך');
+}
+
+/** One place of the auction, by its number. */
+async function placeOf(db: D1Database, auctionId: string, seat: number): Promise<Duty> {
+  const a = await first<Duty>(db, `${DUTY_SELECT} WHERE a.id = ? AND s.seat = ?`, auctionId, seat);
   if (!a) throw notFound('התורנות לא נמצאה');
   return a;
 }
@@ -37,8 +47,14 @@ const hasStarted = (dutyStart: string | null, now: string) => dutyStart !== null
 const NOT_EXEMPT = (type: string) =>
   `(p.exempt_ok = 1 OR NOT EXISTS (SELECT 1 FROM exemptions e WHERE e.user_id = u.id AND e.duty_type_id = ${type} AND e.status = 'approved'))`;
 
-/** In the pool, not marked unable to win this auction, and not exempt from its duty type (or included despite it). */
-const MAY_TAKE = (type: string) => `p.no_win = 0 AND ${NOT_EXEMPT(type)}`;
+/** Holds no place of this auction already: one person, one place. */
+const NO_PLACE = `NOT EXISTS (SELECT 1 FROM auction_seats o WHERE o.auction_id = p.auction_id AND COALESCE(o.assignee_id, o.winner_id) = u.id)`;
+
+/**
+ * In the pool, not marked unable to win this auction, not exempt from its duty type (or included despite it), and not
+ * already holding one of its places.
+ */
+const MAY_TAKE = (type: string) => `p.no_win = 0 AND ${NOT_EXEMPT(type)} AND ${NO_PLACE}`;
 
 /** Active, in the auction's pool, not marked unable to win it, and not exempt from its duty type (or included despite it). */
 async function canTake(db: D1Database, auctionId: string, dutyTypeId: number, userId: number): Promise<boolean> {
@@ -65,10 +81,9 @@ const shibolim = (cents: number) => `${Number(fromCents(cents).toFixed(2))}`;
 
 // ---------------------------------------------------------------- offering
 
-/** People the holder can ask: active pool members who may take it (not marked unable to win, not exempt). */
+/** People the holder can ask: active pool members who may take it (not marked unable to win, not exempt, no place yet). */
 export async function candidates(db: D1Database, user: UserRow, auctionId: string): Promise<{ id: number; name: string }[]> {
-  const a = await loadDuty(db, auctionId);
-  if (a.holder_id !== user.id) throw forbidden('התורנות הזו לא אצלך');
+  const a = await myPlace(db, user, auctionId);
   return all(
     db,
     `SELECT u.id, u.full_name AS name FROM auction_pool p JOIN users u ON u.id = p.user_id
@@ -86,12 +101,14 @@ export async function offerHandover(
   input: { auctionId?: unknown; targetUserId?: unknown; bonus?: unknown; note?: unknown },
   now: string,
 ): Promise<{ id: number }> {
-  const a = await loadDuty(db, String(input.auctionId ?? ''));
-  if (a.status !== 'closed') throw conflict('אפשר להעביר רק תורנות ממכרז שנסגר');
-  if (a.holder_id !== user.id) throw forbidden('התורנות הזו לא אצלך');
+  const auctionId = String(input.auctionId ?? '');
+  const st = await first<{ status: string }>(db, `SELECT status FROM auctions WHERE id = ?`, auctionId);
+  if (!st) throw notFound('התורנות לא נמצאה');
+  if (st.status !== 'closed') throw conflict('אפשר להעביר רק תורנות ממכרז שנסגר');
+  const a = await myPlace(db, user, auctionId);
   if (hasStarted(a.duty_start, now)) throw conflict('התורנות כבר התחילה');
 
-  const price = a.price_cents ?? 0;
+  const price = a.price_cents;
   const bonus = bonusCents(input.bonus);
   // The giver returns the price; a bonus can only come from what is left after that.
   const room = Math.max(0, (await balanceCents(db, user.id)) - price);
@@ -101,15 +118,16 @@ export async function offerHandover(
   if (input.targetUserId !== undefined && input.targetUserId !== null && input.targetUserId !== '') {
     target = Number(input.targetUserId);
     if (!Number.isInteger(target) || target === user.id) throw bad('צריך לבחור מישהו אחר');
-    if (!(await canTake(db, a.id, a.duty_type_id, target))) throw bad('אפשר לבקש רק ממי שהיה בפוטנציאל של המכרז, פעיל ולא פטור מהסוג');
+    if (!(await canTake(db, a.id, a.duty_type_id, target)))
+      throw bad('אפשר לבקש רק ממי שהיה בפוטנציאל של המכרז, פעיל, לא פטור מהסוג ולא זוכה בעצמו באותו מכרז');
   }
   const note = cleanText(input.note, 'הערה', 300, false);
 
   let id: number;
   try {
     const res = await db
-      .prepare(`INSERT INTO handovers (auction_id, from_user, target_user, bonus_cents, note, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .bind(a.id, user.id, target, bonus, note, now)
+      .prepare(`INSERT INTO handovers (auction_id, seat, from_user, target_user, bonus_cents, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(a.id, a.seat, user.id, target, bonus, note, now)
       .run();
     id = Number(res.meta.last_row_id);
   } catch (err) {
@@ -156,6 +174,7 @@ export async function declineHandover(db: D1Database, user: UserRow, handoverId:
 interface OpenHandover {
   id: number;
   auction_id: string;
+  seat: number;
   from_user: number;
   target_user: number | null;
   bonus_cents: number;
@@ -167,10 +186,11 @@ interface OpenHandover {
   holder_id: number | null;
 }
 
-// The first statement of a batch that moves a duty stamps the auction with a fresh token; every later statement
+// The first statement of a batch that moves a duty stamps its place with a fresh token; every later statement
 // runs only if that stamp is there. So a batch whose first step lost a race changes nothing at all.
-const stamped = (param: number) => `EXISTS (SELECT 1 FROM auctions WHERE lock = ?${param})`;
-const unstamp = (db: D1Database, auctionId: string, token: string) => db.prepare(`UPDATE auctions SET lock = NULL WHERE id = ? AND lock = ?`).bind(auctionId, token);
+const stamped = (param: number) => `EXISTS (SELECT 1 FROM auction_seats WHERE lock = ?${param})`;
+const unstamp = (db: D1Database, auctionId: string, seat: number, token: string) =>
+  db.prepare(`UPDATE auction_seats SET lock = NULL WHERE auction_id = ? AND seat = ? AND lock = ?`).bind(auctionId, seat, token);
 
 /** Ledger rows that move the price (and bonus) from the giver to the taker. */
 function moneyMoves(db: D1Database, h: { id: number; auction_id: string; from_user: number }, taker: number, price: number, bonus: number, actor: number, now: string, token: string) {
@@ -188,8 +208,9 @@ function moneyMoves(db: D1Database, h: { id: number; auction_id: string; from_us
 }
 
 /**
- * Moves the duty to `taker` in one batch. It happens only if the duty is still with the giver, the offer still open,
- * and (with a bonus) the giver can still pay. Two people accepting at once: one gets the duty, the other a 409.
+ * Moves the place to `taker` in one batch. It happens only if the place is still with the giver, the offer still open,
+ * the taker holds no other place of the auction, and (with a bonus) the giver can still pay. Two people accepting at
+ * once: one gets the duty, the other a 409.
  */
 async function complete(db: D1Database, h: OpenHandover, taker: number, actor: number, now: string): Promise<void> {
   const price = h.price_cents ?? 0;
@@ -197,18 +218,20 @@ async function complete(db: D1Database, h: OpenHandover, taker: number, actor: n
   const results = await db.batch([
     db
       .prepare(
-        `UPDATE auctions SET assignee_id = ?1, lock = ?7 WHERE id = ?2 AND status = 'closed' AND COALESCE(assignee_id, winner_id) = ?3
+        `UPDATE auction_seats SET assignee_id = ?1, lock = ?7 WHERE auction_id = ?2 AND seat = ?8 AND COALESCE(assignee_id, winner_id) = ?3
+           AND EXISTS (SELECT 1 FROM auctions WHERE id = ?2 AND status = 'closed')
            AND EXISTS (SELECT 1 FROM handovers WHERE id = ?4 AND status = 'open')
+           AND NOT EXISTS (SELECT 1 FROM auction_seats o WHERE o.auction_id = ?2 AND COALESCE(o.assignee_id, o.winner_id) = ?1)
            AND (?5 = 0 OR (SELECT COALESCE(SUM(amount_cents), 0) FROM ledger WHERE user_id = ?3) >= ?6)`,
       )
-      .bind(taker, h.auction_id, h.from_user, h.id, h.bonus_cents, price + h.bonus_cents, token),
+      .bind(taker, h.auction_id, h.from_user, h.id, h.bonus_cents, price + h.bonus_cents, token, h.seat),
     db
       .prepare(`UPDATE handovers SET status = 'done', to_user = ?1, price_cents = ?2, decided_at = ?3, decided_by = ?4 WHERE id = ?5 AND status = 'open' AND ${stamped(6)}`)
       .bind(taker, price, now, actor, h.id, token),
     moneyMoves(db, h, taker, price, h.bonus_cents, actor, now, token),
     db.prepare(BANKRUPTCY_REFRESH).bind(now),
     enqueueSwapNotice(db, 'swap_done', h.auction_id, h.id, now, stamped(6), [token]),
-    unstamp(db, h.auction_id, token),
+    unstamp(db, h.auction_id, h.seat, token),
   ]);
   if (results[1].meta.changes !== 1) throw conflict('מישהו אחר כבר לקח את התורנות, או שההצעה השתנתה');
 }
@@ -216,9 +239,11 @@ async function complete(db: D1Database, h: OpenHandover, taker: number, actor: n
 async function loadOpen(db: D1Database, handoverId: number): Promise<OpenHandover> {
   const h = await first<OpenHandover>(
     db,
-    `SELECT h.id, h.auction_id, h.from_user, h.target_user, h.bonus_cents, h.status, a.duty_type_id, a.duty_start,
-       a.status AS auction_status, a.price_cents, COALESCE(a.assignee_id, a.winner_id) AS holder_id
-     FROM handovers h JOIN auctions a ON a.id = h.auction_id WHERE h.id = ?`,
+    `SELECT h.id, h.auction_id, h.seat, h.from_user, h.target_user, h.bonus_cents, h.status, a.duty_type_id, a.duty_start,
+       a.status AS auction_status, s.price_cents, COALESCE(s.assignee_id, s.winner_id) AS holder_id
+     FROM handovers h JOIN auctions a ON a.id = h.auction_id
+     LEFT JOIN auction_seats s ON s.auction_id = h.auction_id AND s.seat = h.seat
+     WHERE h.id = ?`,
     handoverId,
   );
   if (!h) throw notFound('ההצעה לא נמצאה');
@@ -233,27 +258,48 @@ export async function acceptHandover(db: D1Database, user: UserRow, handoverId: 
   if (h.auction_status !== 'closed' || h.holder_id !== h.from_user) throw conflict('התורנות כבר לא אצל מי שהציע אותה');
   if (hasStarted(h.duty_start, now)) throw conflict('התורנות כבר התחילה');
   if (!(await canTake(db, h.auction_id, h.duty_type_id, user.id)))
-    throw forbidden('רק מי שהיה בפוטנציאל של המכרז, ולא פטור מסוג התורנות, יכול לקחת אותה');
+    throw forbidden('רק מי שהיה בפוטנציאל של המכרז, לא פטור מסוג התורנות ולא זוכה בעצמו באותו מכרז, יכול לקחת אותה');
   if (h.bonus_cents > 0 && (await balanceCents(db, h.from_user)) < (h.price_cents ?? 0) + h.bonus_cents)
     throw conflict('למציע כבר אין מספיק שיבולים לבונוס הזה. אפשר לבקש ממנו לפרסם את ההצעה מחדש.');
   await complete(db, h, user.id, user.id, now);
 }
 
-/** Staff: give the duty to anyone active, without a bonus. Any open offer for it is cancelled. */
-export async function reassignDuty(db: D1Database, staff: UserRow, auctionId: string, toUserId: unknown, now: string): Promise<void> {
-  const a = await loadDuty(db, auctionId);
-  if (a.status !== 'closed' || a.holder_id === null) throw conflict('אפשר להעביר רק תורנות ממכרז שנסגר');
+/**
+ * Staff: give a place to anyone active who holds no other place of this auction, without a bonus. Any open offer for
+ * that place is cancelled. `seatInput` picks the place (1 when the auction had one winner).
+ */
+export async function reassignDuty(
+  db: D1Database,
+  staff: UserRow,
+  auctionId: string,
+  seatInput: unknown,
+  toUserId: unknown,
+  now: string,
+): Promise<void> {
+  const seat = seatInput === undefined || seatInput === null || seatInput === '' ? 1 : Number(seatInput);
+  if (!Number.isInteger(seat) || seat < 1) throw bad('מקום לא תקין');
+  const a = await placeOf(db, auctionId, seat);
+  if (a.status !== 'closed') throw conflict('אפשר להעביר רק תורנות ממכרז שנסגר');
   const to = Number(toUserId);
   if (!Number.isInteger(to) || to === a.holder_id) throw bad('צריך לבחור מישהו אחר');
   const target = await first<{ status: string }>(db, `SELECT status FROM users WHERE id = ?`, to);
   if (target?.status !== 'active') throw bad('אפשר להעביר רק למשתמש פעיל');
+  if (await first(db, `SELECT 1 FROM auction_seats WHERE auction_id = ? AND COALESCE(assignee_id, winner_id) = ?`, a.id, to))
+    throw bad('הוא כבר מבצע את התורנות הזו, במקום אחר');
 
-  await run(db, `UPDATE handovers SET status = 'cancelled', decided_at = ?, decided_by = ? WHERE auction_id = ? AND status = 'open'`, now, staff.id, a.id);
+  await run(
+    db,
+    `UPDATE handovers SET status = 'cancelled', decided_at = ?, decided_by = ? WHERE auction_id = ? AND seat = ? AND status = 'open'`,
+    now,
+    staff.id,
+    a.id,
+    a.seat,
+  );
   let id: number;
   try {
     const res = await db
-      .prepare(`INSERT INTO handovers (auction_id, from_user, target_user, by_staff, created_at) VALUES (?, ?, ?, 1, ?)`)
-      .bind(a.id, a.holder_id, to, now)
+      .prepare(`INSERT INTO handovers (auction_id, seat, from_user, target_user, by_staff, created_at) VALUES (?, ?, ?, ?, 1, ?)`)
+      .bind(a.id, a.seat, a.holder_id, to, now)
       .run();
     id = Number(res.meta.last_row_id);
   } catch (err) {
@@ -270,10 +316,20 @@ export async function reassignDuty(db: D1Database, staff: UserRow, auctionId: st
 
 /** Staff: undo the latest handover of a duty. The duty and every shibolet it moved go back. */
 export async function undoHandover(db: D1Database, staff: UserRow, handoverId: number, now: string): Promise<void> {
-  const h = await first<{ auction_id: string; from_user: number; to_user: number | null; status: string; holder_id: number | null; auction_status: string }>(
+  const h = await first<{
+    auction_id: string;
+    seat: number;
+    from_user: number;
+    to_user: number | null;
+    status: string;
+    holder_id: number | null;
+    auction_status: string;
+  }>(
     db,
-    `SELECT h.auction_id, h.from_user, h.to_user, h.status, COALESCE(a.assignee_id, a.winner_id) AS holder_id, a.status AS auction_status
-     FROM handovers h JOIN auctions a ON a.id = h.auction_id WHERE h.id = ?`,
+    `SELECT h.auction_id, h.seat, h.from_user, h.to_user, h.status, COALESCE(s.assignee_id, s.winner_id) AS holder_id, a.status AS auction_status
+     FROM handovers h JOIN auctions a ON a.id = h.auction_id
+     LEFT JOIN auction_seats s ON s.auction_id = h.auction_id AND s.seat = h.seat
+     WHERE h.id = ?`,
     handoverId,
   );
   if (!h) throw notFound('ההעברה לא נמצאה');
@@ -281,19 +337,24 @@ export async function undoHandover(db: D1Database, staff: UserRow, handoverId: n
   if (h.holder_id !== h.to_user) throw conflict('אפשר לבטל רק את ההעברה האחרונה של התורנות');
   const token = crypto.randomUUID();
   const results = await db.batch([
+    // Back to the giver, unless they hold another place of this auction by now.
     db
       .prepare(
-        `UPDATE auctions SET assignee_id = ?1, lock = ?4 WHERE id = ?2 AND status = 'closed' AND COALESCE(assignee_id, winner_id) = ?3
-           AND EXISTS (SELECT 1 FROM handovers WHERE id = ?5 AND status = 'done')`,
+        `UPDATE auction_seats SET assignee_id = ?1, lock = ?4 WHERE auction_id = ?2 AND seat = ?6 AND COALESCE(assignee_id, winner_id) = ?3
+           AND EXISTS (SELECT 1 FROM auctions WHERE id = ?2 AND status = 'closed')
+           AND EXISTS (SELECT 1 FROM handovers WHERE id = ?5 AND status = 'done')
+           AND NOT EXISTS (SELECT 1 FROM auction_seats o WHERE o.auction_id = ?2 AND COALESCE(o.assignee_id, o.winner_id) = ?1)`,
       )
-      .bind(h.from_user, h.auction_id, h.to_user, token, handoverId),
+      .bind(h.from_user, h.auction_id, h.to_user, token, handoverId, h.seat),
     db
       .prepare(`UPDATE handovers SET status = 'undone', undone_at = ?1, undone_by = ?2 WHERE id = ?3 AND status = 'done' AND ${stamped(4)}`)
       .bind(now, staff.id, handoverId, token),
     // An offer the taker made meanwhile is no longer theirs to make.
     db
-      .prepare(`UPDATE handovers SET status = 'cancelled', decided_at = ?1, decided_by = ?2 WHERE auction_id = ?3 AND status = 'open' AND ${stamped(4)}`)
-      .bind(now, staff.id, h.auction_id, token),
+      .prepare(
+        `UPDATE handovers SET status = 'cancelled', decided_at = ?1, decided_by = ?2 WHERE auction_id = ?3 AND seat = ?5 AND status = 'open' AND ${stamped(4)}`,
+      )
+      .bind(now, staff.id, h.auction_id, token, h.seat),
     db
       .prepare(
         `INSERT INTO ledger (user_id, amount_cents, kind, auction_id, handover_id, note, created_by, created_at)
@@ -302,9 +363,9 @@ export async function undoHandover(db: D1Database, staff: UserRow, handoverId: n
       .bind(staff.id, now, handoverId, token),
     db.prepare(BANKRUPTCY_REFRESH).bind(now),
     enqueueSwapNotice(db, 'swap_undone', h.auction_id, handoverId, now, stamped(6), [token]),
-    unstamp(db, h.auction_id, token),
+    unstamp(db, h.auction_id, h.seat, token),
   ]);
-  if (results[1].meta.changes !== 1) throw conflict('ההעברה השתנתה בינתיים. רענן ונסה שוב.');
+  if (results[1].meta.changes !== 1) throw conflict('ההעברה השתנתה בינתיים, או שמי שהעביר מבצע כבר מקום אחר באותה תורנות. רענן ונסה שוב.');
 }
 
 /** Offers for duties that have started can no longer be taken. Run by the cron. */
@@ -322,6 +383,7 @@ export async function expireHandovers(db: D1Database, now: string): Promise<numb
 interface HandoverRow {
   id: number;
   auction_id: string;
+  seat: number;
   title: string;
   duty_type_name: string;
   duty_start: string | null;
@@ -342,15 +404,17 @@ interface HandoverRow {
   decided_at: string | null;
 }
 
-const HANDOVER_SELECT = `SELECT h.id, h.auction_id, a.title, d.name AS duty_type_name, a.duty_start, a.duty_end, a.price_cents AS auction_price,
+const HANDOVER_SELECT = `SELECT h.id, h.auction_id, h.seat, a.title, d.name AS duty_type_name, a.duty_start, a.duty_end, s.price_cents AS auction_price,
     h.price_cents, h.bonus_cents, h.note, h.from_user, f.full_name AS from_name, h.target_user, t.full_name AS target_name,
     h.to_user, o.full_name AS to_name, h.status, h.by_staff, h.created_at, h.decided_at
   FROM handovers h JOIN auctions a ON a.id = h.auction_id JOIN duty_types d ON d.id = a.duty_type_id
+  LEFT JOIN auction_seats s ON s.auction_id = h.auction_id AND s.seat = h.seat
   JOIN users f ON f.id = h.from_user LEFT JOIN users t ON t.id = h.target_user LEFT JOIN users o ON o.id = h.to_user`;
 
 const toView = (r: HandoverRow): HandoverView => ({
   id: r.id,
   auctionId: r.auction_id,
+  seat: r.seat,
   title: r.title,
   dutyTypeName: r.duty_type_name,
   dutyStart: r.duty_start,

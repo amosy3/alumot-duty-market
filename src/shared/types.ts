@@ -110,10 +110,16 @@ export interface OpenAuctionView {
   openingPrice: number | null;
   poolSize: number;
   bidCount: number;
+  /** How many winners this auction has. */
+  seats: number;
   lowest: number | null;
+  /** The bids that would win now, lowest first: up to `seats` of them. */
+  winning: number[];
   myBid: number | null;
   mySource: 'manual' | 'auto' | null;
+  /** My bid would win now (with several winners: it is among the winning bids). */
   leading: boolean;
+  /** My bid shares the last winning amount with more people than places left: ties go to fewer duties done. */
   tied: boolean;
   /** False when staff marked me unable to win this one: I stay in the pool and pay my share, but cannot bid. */
   canWin: boolean;
@@ -129,7 +135,8 @@ export interface PriceHistory {
   closedAt: string | null;
   deadline: string;
   openingPrice: number | null;
-  finalPrice: number | null;
+  /** The prices of the places won by bids, lowest first. Empty while open, and when no place went to a bid. */
+  finalPrices: number[];
   method: Method | null;
   points: { at: string; lowest: number | null }[];
   /** Part of the auction ran before every bid was kept: before then, only each person's latest bid is known. */
@@ -147,6 +154,18 @@ export interface BidChange {
   at: string;
 }
 
+/** One place in a closed auction: who won it, how and at what price, and who does it now. */
+export interface SeatView {
+  seat: number;
+  method: Method;
+  winnerId: number;
+  winnerName: string;
+  /** Who does the duty now: the winner, or whoever took it over. */
+  holderId: number;
+  holderName: string;
+  price: number;
+}
+
 export interface ClosedAuctionView {
   id: string;
   title: string;
@@ -156,12 +175,12 @@ export interface ClosedAuctionView {
   dutyEnd: string | null;
   status: AuctionStatus;
   method: Method | null;
-  winnerId: number | null;
-  winnerName: string | null;
-  /** Who does the duty now: the winner, or whoever took it over. */
-  holderId: number | null;
-  holderName: string | null;
-  price: number | null;
+  /** How many winners the auction was for. */
+  seatsWanted: number;
+  /** The places filled, seat 1 first; none for a cancelled auction. */
+  seats: SeatView[];
+  /** In my duties: the place I hold. Null elsewhere. */
+  mySeat: number | null;
   bidCount: number;
   closedAt: string | null;
   note: string | null;
@@ -171,6 +190,8 @@ export interface ClosedAuctionView {
 export interface HandoverView {
   id: number;
   auctionId: string;
+  /** The place in the auction being passed on (1 when it had one winner). */
+  seat: number;
   title: string;
   dutyTypeName: string;
   dutyStart: string | null;
@@ -277,13 +298,12 @@ export interface AdminAuction {
   openingPrice: number | null;
   status: AuctionStatus;
   method: Method | null;
-  winnerId: number | null;
-  winnerName: string | null;
-  holderId: number | null;
-  holderName: string | null;
+  /** How many winners it is for. */
+  seatsWanted: number;
+  /** The places filled, seat 1 first. */
+  seats: SeatView[];
   /** Handovers of this duty, newest first. */
   handovers: HandoverView[];
-  price: number | null;
   lowest: number | null;
   bidCount: number;
   pool: PoolEntry[];
@@ -321,6 +341,8 @@ export interface CreateAuctionInput {
   /** Shibolim. Leave out to use the duty type's opening price. It is also the highest bid allowed. */
   openingPrice?: number | null;
   poolUserIds: number[];
+  /** How many winners: the lowest bids win, one place each. Left out = 1. */
+  seats?: number;
   /** Staff saw the warning and include people exempt from this duty type anyway. */
   allowExempt?: boolean;
   /** People in the pool who cannot win this auction: they pay their share, but cannot bid, be drawn or be forced. */

@@ -42,6 +42,13 @@ export const METHOD_LABEL: Record<Method, string> = {
   lottery: 'הגרלה, אין הצעות',
 };
 
+/** How one place of an auction with several winners was filled. */
+export const SEAT_METHOD_LABEL: Record<Method, string> = {
+  auction: 'הצעה',
+  forced: 'שיבוץ כפוי',
+  lottery: 'הגרלה',
+};
+
 export const LEDGER_LABEL: Record<LedgerKind, string> = {
   grant: 'מענק נחיתה',
   win: 'זכייה בתורנות',

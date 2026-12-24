@@ -110,7 +110,7 @@ export function drawPriceChart(h: PriceHistory): Raster {
   const r = new Raster();
   const start = Date.parse(h.openedAt);
   const end = Math.max(Date.parse(h.closedAt ?? h.deadline), start + 60_000);
-  const { top, step } = scale(Math.max(1, h.openingPrice ?? 0, h.finalPrice ?? 0, ...h.points.map((p) => p.lowest ?? 0)));
+  const { top, step } = scale(Math.max(1, h.openingPrice ?? 0, ...h.finalPrices, ...h.points.map((p) => p.lowest ?? 0)));
   const x = (t: number) => PAD.l + ((t - start) / (end - start)) * (W - PAD.l - PAD.r);
   const y = (v: number) => H - PAD.b - (v / top) * (H - PAD.t - PAD.b);
 
@@ -129,10 +129,17 @@ export function drawPriceChart(h: PriceHistory): Raster {
     r.hline(x(Date.parse(p.at)), x1, y(p.lowest), 3, PRICE);
     if (next && next.lowest !== null) r.vline(x1, y(p.lowest), y(next.lowest), 3, PRICE);
   });
-  if (h.finalPrice !== null) {
-    r.disc(x(end), y(h.finalPrice), 5, FINAL);
-    r.text(number(h.finalPrice), x(end) - 10, y(h.finalPrice) + 14, 'right', FINAL);
-  }
+  // A dot for each winning price. With several, the highest is labelled above its dot and the rest below theirs,
+  // pushed apart when two prices are close.
+  let lastBelow = -Infinity;
+  [...new Set(h.finalPrices)]
+    .sort((a, b) => b - a)
+    .forEach((v, i, all) => {
+      r.disc(x(end), y(v), 5, FINAL);
+      if (i === 0 && all.length > 1) return r.text(number(v), x(end) - 10, y(v) - 12, 'right', FINAL);
+      lastBelow = Math.max(y(v) + 14, lastBelow + 14);
+      r.text(number(v), x(end) - 10, lastBelow, 'right', FINAL);
+    });
   r.text(shortTime(start), PAD.l, H - 12, 'left', LABEL);
   r.text(shortTime(end), W - PAD.r, H - 12, 'right', LABEL);
   return r;

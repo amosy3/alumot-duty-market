@@ -256,8 +256,9 @@ route(
   '/api/admin/auctions/:id/reassign',
   'staff',
   async (c) => {
-    const { userId } = await c.body<{ userId: unknown }>();
-    await handovers.reassignDuty(c.db, c.user, c.params[0], userId, c.now);
+    // seat: which place to move, when the auction had several winners (left out = 1).
+    const { userId, seat } = await c.body<{ userId: unknown; seat?: unknown }>();
+    await handovers.reassignDuty(c.db, c.user, c.params[0], seat, userId, c.now);
     return ok;
   },
   true,
