@@ -29,7 +29,7 @@ const matches = (p: Person, f: Filters) =>
   (!f.q.trim() || p.name.includes(f.q.trim()));
 
 /** Filter options: only values someone actually has, in the settings order (ranks stay ordered). */
-function optionsOf(order: string[], values: (string | null)[]): { value: string; label: string }[] {
+export function optionsOf(order: string[], values: (string | null)[]): { value: string; label: string }[] {
   const present = new Set(values.filter((v): v is string => !!v));
   const known = order.filter((v) => present.has(v));
   const unknown = [...present].filter((v) => !order.includes(v));

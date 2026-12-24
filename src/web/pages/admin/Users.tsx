@@ -1,8 +1,49 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AdminUser, Lists, Me, PendingVerification, Role } from '../../../shared/types';
+import type { AdminUser, Lists, Me, PendingVerification, Role, UserStatus } from '../../../shared/types';
 import { api, download } from '../../api';
 import { fmtDateTime, fmtNum, ROLE_LABEL, STATUS_LABEL } from '../../format';
+import { optionsOf } from '../../TransferList';
 import { Badge, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, PageTitle, Section, Select, TextArea, useAction } from '../../ui';
+
+type Dim = 'branch' | 'rank' | 'serviceStatus' | 'status';
+type UserFilters = Record<Dim, string> & { q: string };
+const DIMS: Dim[] = ['branch', 'rank', 'serviceStatus', 'status'];
+/** Counting people is the point, so the list starts with active members only; who left or was rejected is one pick away. */
+const DEFAULT_FILTERS: UserFilters = { branch: '', rank: '', serviceStatus: '', status: 'active', q: '' };
+const STATUS_ORDER: UserStatus[] = ['active', 'left', 'rejected'];
+
+const dimOf = (u: AdminUser, d: Dim): string | null => (d === 'status' ? u.status : u[d]);
+
+/** Every filter but `skip`: so the number beside an option is how many rows picking it would show. */
+function matches(u: AdminUser, f: UserFilters, skip?: Dim) {
+  const q = f.q.trim();
+  return DIMS.every((d) => d === skip || !f[d] || dimOf(u, d) === f[d]) && (!q || `${u.fullName} ${u.email} ${u.branch ?? ''}`.includes(q));
+}
+
+function FacetSelect({
+  users,
+  filters,
+  dim,
+  order,
+  all,
+  label = (v) => v,
+  onPick,
+}: {
+  users: AdminUser[];
+  filters: UserFilters;
+  dim: Dim;
+  order: string[];
+  all: string;
+  label?: (v: string) => string;
+  onPick: (value: string) => void;
+}) {
+  const base = users.filter((u) => matches(u, filters, dim));
+  const options = optionsOf(
+    order,
+    users.map((u) => dimOf(u, dim)),
+  ).map((o) => ({ value: o.value, label: `${label(o.value)} (${base.filter((u) => dimOf(u, dim) === o.value).length})` }));
+  return <Select aria-label={all} value={filters[dim]} placeholder={`${all} (${base.length})`} options={options} onChange={(e) => onPick(e.target.value)} />;
+}
 
 export function AdminUsers({ me }: { me: Me }) {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
@@ -10,7 +51,7 @@ export function AdminUsers({ me }: { me: Me }) {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<AdminUser | null>(null);
   const [adjusting, setAdjusting] = useState<AdminUser | null>(null);
-  const [filter, setFilter] = useState('');
+  const [filters, setFilters] = useState<UserFilters>(DEFAULT_FILTERS);
   const { busy, run } = useAction();
 
   const load = useCallback(async () => {
@@ -27,8 +68,12 @@ export function AdminUsers({ me }: { me: Me }) {
   if (!users || !lists) return error ? <ErrorBox error={error} /> : <Loading />;
   const typeName = (id: number) => lists.dutyTypes.find((d) => d.id === id)?.name ?? '';
   const pending = users.filter((u) => u.status === 'pending');
-  const q = filter.trim();
-  const others = users.filter((u) => u.status !== 'pending' && (!q || `${u.fullName} ${u.email} ${u.branch ?? ''}`.includes(q)));
+  const listed = users.filter((u) => u.status !== 'pending');
+  const shown = listed.filter((u) => matches(u, filters));
+  const hasInactive = listed.some((u) => u.status !== 'active');
+  const filtered = DIMS.some((d) => filters[d] !== DEFAULT_FILTERS[d]) || !!filters.q.trim();
+  const pick = (patch: Partial<UserFilters>) => setFilters((f) => ({ ...f, ...patch }));
+  const facet = { users: listed, filters };
   const isAdmin = me.role === 'admin';
 
   const post = (key: string, path: string, body: unknown, msg: string) =>
@@ -124,9 +169,40 @@ export function AdminUsers({ me }: { me: Me }) {
 
       <AwaitingEmail />
 
-      <Section title="כל המשתמשים" action={<Input placeholder="חיפוש" className="max-w-48" value={filter} onChange={(e) => setFilter(e.target.value)} />}>
+      <Section
+        title={`רשימת המשתמשים (${shown.length})`}
+        action={
+          filtered && (
+            <button type="button" className="text-sm text-gray-500 hover:underline" onClick={() => setFilters(DEFAULT_FILTERS)}>
+              ניקוי סינון
+            </button>
+          )
+        }
+      >
+        <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 ${hasInactive ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+          <FacetSelect {...facet} dim="branch" all="כל הענפים" order={lists.branches.map((x) => x.value)} onPick={(branch) => pick({ branch })} />
+          <FacetSelect {...facet} dim="rank" all="כל הדרגות" order={lists.ranks.map((x) => x.value)} onPick={(rank) => pick({ rank })} />
+          <FacetSelect
+            {...facet}
+            dim="serviceStatus"
+            all="כל סטטוסי השירות"
+            order={lists.statuses.map((x) => x.value)}
+            onPick={(serviceStatus) => pick({ serviceStatus })}
+          />
+          {hasInactive && (
+            <FacetSelect
+              {...facet}
+              dim="status"
+              all="כולל לא פעילים"
+              order={STATUS_ORDER}
+              label={(v) => STATUS_LABEL[v as UserStatus]}
+              onPick={(status) => pick({ status })}
+            />
+          )}
+          <Input aria-label="חיפוש" placeholder="חיפוש שם או מייל" value={filters.q} onChange={(e) => pick({ q: e.target.value })} />
+        </div>
         <div className="space-y-3 lg:hidden">
-          {others.map((u) => (
+          {shown.map((u) => (
             <Card key={u.id} className={`space-y-2 ${u.status !== 'active' ? 'text-gray-400' : ''}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -150,7 +226,7 @@ export function AdminUsers({ me }: { me: Me }) {
               {actionsOf(u, true)}
             </Card>
           ))}
-          {others.length === 0 && <Empty>לא נמצאו משתמשים.</Empty>}
+          {shown.length === 0 && <Empty>אין משתמשים שמתאימים לסינון.</Empty>}
         </div>
         <Card className="hidden overflow-x-auto p-0 sm:p-0 lg:block">
           <table className="w-full min-w-[860px] text-sm">
@@ -164,7 +240,14 @@ export function AdminUsers({ me }: { me: Me }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {others.map((u) => (
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={9} className="p-6 text-center text-gray-400">
+                    אין משתמשים שמתאימים לסינון.
+                  </td>
+                </tr>
+              )}
+              {shown.map((u) => (
                 <tr key={u.id} className={u.status !== 'active' ? 'text-gray-400' : ''}>
                   <td className="px-2 py-2">
                     <p className="font-medium">{u.fullName}</p>
