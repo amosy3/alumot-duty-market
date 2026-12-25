@@ -15,6 +15,7 @@ import type {
   Me,
   OpenAuctionView,
   PoolList,
+  LegacyResult,
   PriceHistory,
   RegisterInput,
   Role,
@@ -310,7 +311,16 @@ export async function seatsOf(db: D1Database, auctionIds: string[]): Promise<Map
   return by;
 }
 
+/** The result as tabs from before several winners read it: the given place, or else place 1. */
+export function legacyResult(seats: SeatView[], seat: number | null = null): LegacyResult {
+  const s = seats.find((x) => x.seat === seat) ?? seats[0];
+  return s
+    ? { winnerId: s.winnerId, winnerName: s.winnerName, holderId: s.holderId, holderName: s.holderName, price: s.price }
+    : { winnerId: null, winnerName: null, holderId: null, holderName: null, price: null };
+}
+
 const toClosedView = (r: ClosedRow, seats: Map<string, SeatView[]>): ClosedAuctionView => ({
+  ...legacyResult(seats.get(r.id) ?? [], r.my_seat ?? null),
   id: r.id,
   title: r.title,
   description: r.description,
@@ -1220,6 +1230,7 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
       openingPrice: fromCentsOrNull(a.opening_cents),
       status,
       method: a.method,
+      ...legacyResult(seats.get(a.id) ?? []),
       seatsWanted: a.seats,
       seats: seats.get(a.id) ?? [],
       handovers: handovers.get(a.id) ?? [],

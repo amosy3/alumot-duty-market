@@ -63,7 +63,7 @@ export interface PendingVerification {
 }
 
 /** The site's own check of the settings a new member depends on. */
-export type HealthCheckId = 'firebase_domain' | 'google_signin' | 'email_signup' | 'smtp' | 'verify_mail' | 'cron';
+export type HealthCheckId = 'firebase_domain' | 'google_signin' | 'email_signup' | 'smtp' | 'verify_mail' | 'cron' | 'results';
 
 export const HEALTH_LABEL: Record<HealthCheckId, string> = {
   firebase_domain: 'כתובת האתר מאושרת ב-Firebase',
@@ -72,6 +72,7 @@ export const HEALTH_LABEL: Record<HealthCheckId, string> = {
   smtp: 'שליחת מיילים',
   verify_mail: 'מייל האימות',
   cron: 'המשימה המתוזמנת (סגירת מכרזים)',
+  results: 'הזוכים של מכרזים שנסגרו',
 };
 
 export interface HealthCheck {
@@ -141,6 +142,8 @@ export interface PriceHistory {
   openingPrice: number | null;
   /** The prices of the places won by bids, lowest first. Empty while open, and when no place went to a bid. */
   finalPrices: number[];
+  /** @deprecated The highest of finalPrices, for tabs still running the version before several winners. */
+  finalPrice?: number | null;
   method: Method | null;
   points: { at: string; lowest: number | null }[];
   /** Part of the auction ran before every bid was kept: before then, only each person's latest bid is known. */
@@ -158,6 +161,18 @@ export interface BidChange {
   at: string;
 }
 
+/**
+ * @deprecated The result fields as they were before several winners (my place, or else place 1). Sent only for tabs
+ * still running that version until they reload; this app reads `seats`.
+ */
+export interface LegacyResult {
+  winnerId?: number | null;
+  winnerName?: string | null;
+  holderId?: number | null;
+  holderName?: string | null;
+  price?: number | null;
+}
+
 /** One place in a closed auction: who won it, how and at what price, and who does it now. */
 export interface SeatView {
   seat: number;
@@ -170,7 +185,7 @@ export interface SeatView {
   price: number;
 }
 
-export interface ClosedAuctionView {
+export interface ClosedAuctionView extends LegacyResult {
   id: string;
   title: string;
   description: string;
@@ -292,7 +307,7 @@ export interface PoolEntry {
   forced: boolean;
 }
 
-export interface AdminAuction {
+export interface AdminAuction extends LegacyResult {
   id: string;
   title: string;
   description: string;

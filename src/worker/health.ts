@@ -167,6 +167,18 @@ async function cron(db: D1Database, now: string): Promise<HealthCheck> {
   return ago <= CRON_STALE_MS ? ok('cron', `רצה לפני ${minutes} דקות`) : fail('cron', `לא רצה כבר ${minutes} דקות, ומכרזים לא נסגרים בזמן`);
 }
 
+/** Every auction that was decided has its places recorded: the screens and the duty counts read winners from them. */
+async function results(db: D1Database): Promise<HealthCheck> {
+  const r = await first<{ missing: number; legacy: number | null }>(
+    db,
+    `SELECT COUNT(*) AS missing, SUM(CASE WHEN a.winner_id IS NOT NULL THEN 1 ELSE 0 END) AS legacy
+     FROM auctions a WHERE a.status IN ('closed', 'void') AND NOT EXISTS (SELECT 1 FROM auction_seats s WHERE s.auction_id = a.id)`,
+  );
+  const missing = r?.missing ?? 0;
+  if (missing === 0) return ok('results', 'לכל מכרז שנסגר רשומים הזוכים');
+  return fail('results', `ל-${missing} מכרזים שנסגרו אין זוכים רשומים${r?.legacy ? `, ול-${r.legacy} מהם יש זוכה ברישום הישן` : ''}`);
+}
+
 export async function lastHealth(db: D1Database): Promise<HealthReport | null> {
   const row = await first<{ value: string }>(db, `SELECT value FROM meta WHERE key = 'health'`);
   if (!row) return null;
@@ -203,6 +215,7 @@ export async function runHealth(
     smtp(env, deps),
     probe ? verifyMail(db, env, deps, now) : Promise.resolve(lastProbe!),
     cron(db, now),
+    results(db),
   ]);
   const report: HealthReport = { checkedAt: now, ok: checks.every((c) => c.status !== 'fail'), checks };
   await run(db, `INSERT INTO meta (key, value) VALUES ('health', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JSON.stringify(report));

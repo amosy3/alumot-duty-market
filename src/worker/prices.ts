@@ -54,6 +54,7 @@ export async function loadPriceHistory(db: D1Database, auctionId: string): Promi
       deadline: a.deadline,
       openingPrice: fromCentsOrNull(a.opening_cents),
       finalPrices: won.map((w) => fromCents(w.price_cents)),
+      finalPrice: won.length ? fromCents(won[won.length - 1].price_cents) : null,
       method: a.method,
       points,
       partial: events.some((e) => e.partial === 1),

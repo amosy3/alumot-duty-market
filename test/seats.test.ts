@@ -162,6 +162,10 @@ describe('several winners', () => {
     // The price graph shows the one price.
     const ph = (await call<PriceHistory>(RON, 'GET', `/api/auctions/${x}/prices`)).data;
     expect(ph.finalPrices).toEqual([8]);
+    // Tabs still running the version before several winners read the old fields: they get place 1 (or their own).
+    expect(ph.finalPrice).toBe(8);
+    expect(a).toMatchObject({ winnerId: ids[DANA], winnerName: 'דנה', holderId: ids[DANA], holderName: 'דנה', price: 8 });
+    expect(mine).toMatchObject({ winnerId: ids[second], winnerName: NAMES[second], price: 8 });
 
     // The closing emails name both performers, the price, and each one's share.
     await deliverOutbox(env.DB, env, mailer, iso(clock));

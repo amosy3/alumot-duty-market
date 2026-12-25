@@ -17,6 +17,7 @@ import { AdminSettings } from './pages/admin/Settings';
 import { AdminUsers } from './pages/admin/Users';
 import { reportFailure } from './report';
 import { Button, ErrorBox, Loading, ToastProvider } from './ui';
+import { useNewerVersion } from './version';
 
 export function App() {
   return <ToastProvider>{isCheckPage() ? <CheckPage /> : <Root />}</ToastProvider>;
@@ -151,6 +152,7 @@ function Shell({ me, refreshMe }: { me: Me; refreshMe: () => Promise<void> }) {
     return <Dashboard onBalanceChange={refreshMe} />;
   })();
   const active = (p: string) => (p === '/' ? route === '/' : route.startsWith(p));
+  const newer = useNewerVersion();
 
   return (
     <div className="min-h-screen pb-16">
@@ -187,6 +189,16 @@ function Shell({ me, refreshMe }: { me: Me; refreshMe: () => Promise<void> }) {
             </a>
           ))}
         </nav>
+        {newer && (
+          <div className="border-t border-emerald-100 bg-emerald-50">
+            <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2 text-sm text-emerald-900">
+              <span>יש גרסה חדשה של האתר.</span>
+              <Button size="sm" onClick={() => window.location.reload()}>
+                רענון
+              </Button>
+            </div>
+          </div>
+        )}
       </header>
       <main className="mx-auto max-w-5xl px-4 py-6">{page}</main>
     </div>

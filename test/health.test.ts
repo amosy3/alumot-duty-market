@@ -120,6 +120,7 @@ describe('the site checks its own settings', () => {
       ['smtp', 'ok'],
       ['verify_mail', 'ok'],
       ['cron', 'ok'],
+      ['results', 'ok'],
     ]);
     expect(check(r, 'cron').detail).toBe('רצה לפני 3 דקות');
     expect(firebase.deleted).toHaveLength(1);
@@ -228,6 +229,26 @@ describe('the site checks its own settings', () => {
     expect(check(r, 'cron')).toMatchObject({ status: 'fail' });
     expect(check(r, 'cron').detail).toContain('לא רצה כבר');
     smtpLogin = { ok: true };
+  });
+
+  it('flags an auction that was decided with no winners recorded, and says if the old record has them', async () => {
+    const db = env.DB;
+    const user = await db.prepare(`INSERT INTO users (auth_uid, email, full_name, role, status, created_at) VALUES ('uid-w', 'w@test.com', 'וו', 'user', 'active', ?) RETURNING id`)
+      .bind(iso(clock))
+      .first<{ id: number }>();
+    const type = await db.prepare(`SELECT id FROM duty_types LIMIT 1`).first<{ id: number }>();
+    await db
+      .prepare(
+        `INSERT INTO auctions (id, duty_type_id, title, description, deadline, status, method, winner_id, price_cents, created_at, closed_at)
+         VALUES ('old-1', ?, 'ישן', '', ?, 'closed', 'auction', ?, 700, ?, ?)`,
+      )
+      .bind(type!.id, iso(clock), user!.id, iso(clock), iso(clock))
+      .run();
+    const r = await health();
+    expect(check(r, 'results')).toMatchObject({ status: 'fail' });
+    expect(check(r, 'results').detail).toBe('ל-1 מכרזים שנסגרו אין זוכים רשומים, ול-1 מהם יש זוכה ברישום הישן');
+    await db.prepare(`INSERT INTO auction_seats (auction_id, seat, method, winner_id, price_cents) VALUES ('old-1', 1, 'auction', ?, 700)`).bind(user!.id).run();
+    expect(check(await health(), 'results')).toMatchObject({ status: 'ok' });
   });
 
   it('the report is readable by staff, and /api/health serves it without checking again for 10 minutes', async () => {
