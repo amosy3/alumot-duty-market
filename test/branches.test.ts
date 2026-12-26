@@ -1,6 +1,7 @@
 // Branches: each duty officer manages the people and auctions of their own branch; admins manage the whole organization.
 // An officer reads an auction of another branch, or of the whole organization, only when people of theirs are in it, and
-// then sees only their own people in it. Shared settings and the site's tools are for admins.
+// then sees only their own people in it. Shared settings and the site's tools are for admins. Results of closed auctions,
+// and prices, stay everyone's.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getPlatformProxy } from 'wrangler';
 import { handleApi } from '../src/worker/api';
@@ -281,13 +282,13 @@ describe('branches', () => {
     expect(recipients()).toEqual([ADMIN, OFF_A, A1, A3].sort());
   });
 
-  it("an officer's analytics, ledger and exports cover their branch only", async () => {
+  it("an officer's analytics, ledger and exports cover the people of their branch; prices, the whole organization", async () => {
     const mine = new Set([OFF_A, A1, A2, A3, PA].map((e) => ids[e]));
     const an = (await call<Analytics>(OFF_A, 'GET', '/api/admin/analytics')).data;
     expect(new Set(an.balances.map((b) => b.userId))).toEqual(mine);
     expect(an.leaderboard.every((r) => r.branch === A)).toBe(true);
-    // Prices of the branch's auctions only: A's closed at 5; the organization's (4) counts for the admin.
-    expect(an.trends.map((t) => t.avgPrice)).toEqual([5]);
+    // Prices are shared anchors: A's auction closed at 5 and the organization's at 4, for every viewer.
+    expect(an.trends.map((t) => t.avgPrice)).toEqual([4.5]);
     expect((await call<Analytics>(ADMIN, 'GET', '/api/admin/analytics')).data.trends.map((t) => t.avgPrice)).toEqual([4.5]);
 
     const ledger = (await call<LedgerRow[]>(OFF_A, 'GET', '/api/admin/ledger')).data;
@@ -308,20 +309,23 @@ describe('branches', () => {
     expect((await call(OFF_A, 'POST', '/api/admin/pool-lists', { name: 'אחר', dutyTypeId: null, userIds: [ids[B1]] })).status).toBe(400);
   });
 
-  it('everyone sees results of their branch and of auctions they were in; an admin sees all', async () => {
+  it("everyone sees the results of every branch's auctions; a running auction's graph only staff who see the auction", async () => {
     expect((await call(OFF_B, 'POST', `/api/admin/auctions/${aB}/cancel`)).status).toBe(200);
     const recent = async (who: string) => (await call<Dashboard>(who, 'GET', '/api/dashboard')).data.recent.map((a) => a.id).sort();
-    expect(await recent(A2)).toEqual([aA]);
-    expect(await recent(B2)).toEqual([aB, org].sort());
-    expect(await recent(OFF_A)).toEqual([aA]);
-    expect(await recent(ADMIN)).toEqual([aA, aB, org].sort());
+    for (const who of [A2, B2, OFF_A, ADMIN]) expect(await recent(who)).toEqual([aA, aB, org].sort());
 
     const graph = async (who: string, id: string) => (await call(who, 'GET', `/api/auctions/${id}/prices`)).status;
-    expect(await graph(A2, aA)).toBe(200);
-    expect(await graph(B2, aA)).toBe(404);
-    expect(await graph(A2, org)).toBe(404);
-    expect(await graph(OFF_B, org)).toBe(200); // people of B are in it
-    expect(await graph(OFF_B, aA)).toBe(404);
+    expect(await graph(B2, aA)).toBe(200);
+    expect(await graph(A2, org)).toBe(200);
+    expect(await graph(OFF_B, aA)).toBe(200);
+
+    const running = await newAuction(OFF_A, 'ארכיון א', [A1, A2]);
+    expect(running.status).toBe(200);
+    expect(await graph(A1, running.data.id)).toBe(403); // published when it closes
+    expect(await graph(OFF_A, running.data.id)).toBe(200);
+    expect(await graph(OFF_B, running.data.id)).toBe(404); // nobody of B in it
+    expect(await graph(ADMIN, running.data.id)).toBe(200);
+    expect((await call(OFF_A, 'POST', `/api/admin/auctions/${running.data.id}/cancel`)).status).toBe(200);
   });
 
   it('someone an admin moves to another branch goes with it: off the old list, and their auctions readable by the new officer', async () => {

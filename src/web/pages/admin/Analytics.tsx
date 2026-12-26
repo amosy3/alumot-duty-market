@@ -34,7 +34,9 @@ export function AdminAnalytics({ me }: { me: Me }) {
 
   return (
     <div className="space-y-8">
-      <PageTitle subtitle={me.role === 'officer' ? `ענף ${me.branch ?? '—'} בלבד: האנשים שלו והמכרזים שלו.` : undefined}>אנליטיקה ודוחות</PageTitle>
+      <PageTitle subtitle={me.role === 'officer' ? `האנשים של ענף ${me.branch ?? '—'}. מחיר הזכייה הממוצע הוא של כל הארגון.` : undefined}>
+        אנליטיקה ודוחות
+      </PageTitle>
 
       <Card className={data.anomalies.length ? 'border-amber-300' : ''}>
         <h2 className="mb-2 font-semibold">חריגים (מעל שתי סטיות תקן)</h2>

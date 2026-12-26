@@ -53,7 +53,7 @@ import { HttpError, type Env } from './env';
 import { handoversOf, myHandovers } from './handovers';
 import { enqueueNotice, WHEN_LOCKED, WHEN_OPEN } from './notify';
 import { loadPriceHistory } from './prices';
-import { assertKeepsBranch, HAS_MY_PEOPLE, IN_MY_RESULTS, isAdmin, managesBranch, ownBranch, scopeParams } from './scope';
+import { assertKeepsBranch, HAS_MY_PEOPLE, isAdmin, managesBranch, ownBranch, scopeParams } from './scope';
 
 const STALE_LOCK_MS = 2 * 60 * 1000;
 const MAX_BID = 100_000;
@@ -429,15 +429,10 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
     u.id,
     dayAgo,
   );
-  // Results of the person's branch, and of auctions they took part in; an admin sees every result.
+  // Results of every branch, for everyone: shared anchors for what a duty is worth in shibolim.
   const recent = await all<ClosedRow>(
     db,
-    `SELECT ${CLOSED_COLS} ${CLOSED_FROM}
-     WHERE a.status IN ('closed', 'void', 'cancelled') AND (?1 OR ${IN_MY_RESULTS(2, 3)})
-     ORDER BY COALESCE(a.closed_at, a.created_at) DESC LIMIT 30`,
-    isAdmin(u) ? 1 : 0,
-    u.id,
-    u.branch,
+    `SELECT ${CLOSED_COLS} ${CLOSED_FROM} WHERE a.status IN ('closed', 'void', 'cancelled') ORDER BY COALESCE(a.closed_at, a.created_at) DESC LIMIT 30`,
   );
   const seats = await seatsOf(db, [...new Set([...myDuties, ...recent].map((r) => r.id))]);
   return {
@@ -547,24 +542,23 @@ export async function placeBid(db: D1Database, u: UserRow, auctionId: string, am
  */
 export async function priceHistory(db: D1Database, viewer: UserRow, auctionId: string): Promise<PriceHistory> {
   const r = await loadPriceHistory(db, auctionId);
-  if (!r || !(await canSeeAuction(db, viewer, auctionId))) throw notFound('המכרז לא נמצא');
-  if (r.running && viewer.role === 'user') throw new HttpError(403, 'הגרף מתפרסם כשהמכרז נסגר');
+  if (!r) throw notFound('המכרז לא נמצא');
+  // Once over, an auction's graph is a result, for everyone. While it runs, only staff who see the auction.
+  if (r.running) {
+    if (viewer.role === 'user') throw new HttpError(403, 'הגרף מתפרסם כשהמכרז נסגר');
+    if (!(await staffSees(db, viewer, auctionId))) throw notFound('המכרז לא נמצא');
+  }
   return r.history;
 }
 
-/**
- * An admin sees every auction. Anyone sees those of their branch and those they took part in; a duty officer also sees
- * any auction with people of their branch in it (to read).
- */
-async function canSeeAuction(db: D1Database, viewer: UserRow, auctionId: string): Promise<boolean> {
+/** As in the staff auction list: an admin sees every auction; a duty officer those of their branch, or with its people. */
+async function staffSees(db: D1Database, viewer: UserRow, auctionId: string): Promise<boolean> {
   if (isAdmin(viewer)) return true;
   const row = await first<{ ok: number }>(
     db,
-    `SELECT 1 AS ok FROM auctions a WHERE a.id = ?1 AND (${IN_MY_RESULTS(2, 3)} OR (?4 AND ${HAS_MY_PEOPLE(3)}))`,
+    `SELECT 1 AS ok FROM auctions a WHERE a.id = ?1 AND (a.branch = ?2 OR ${HAS_MY_PEOPLE(2)})`,
     auctionId,
-    viewer.id,
     ownBranch(viewer),
-    viewer.role === 'officer' ? 1 : 0,
   );
   return row !== null;
 }
@@ -1718,7 +1712,10 @@ export async function deletePoolList(db: D1Database, actor: UserRow, id: number)
 
 // ---------------------------------------------------------------- analytics
 
-/** The whole organization for an admin; for a duty officer, the people of their branch and its auctions. */
+/**
+ * People: the whole organization for an admin, the people of their branch for a duty officer. Prices: the whole
+ * organization for everyone, as shared anchors for what a duty is worth.
+ */
 export async function analytics(db: D1Database, actor: UserRow): Promise<Analytics> {
   const scope = scopeParams(actor);
   const members = await all<{ id: number; full_name: string; branch: string | null; email: string; bankrupt_since: string | null; balance_cents: number; duties: number }>(
@@ -1731,8 +1728,7 @@ export async function analytics(db: D1Database, actor: UserRow): Promise<Analyti
     db,
     `SELECT substr(a.closed_at, 1, 7) AS month, d.name AS duty_type_name, AVG(s.price_cents) AS avg_cents
      FROM auction_seats s JOIN auctions a ON a.id = s.auction_id JOIN duty_types d ON d.id = a.duty_type_id
-     WHERE a.status = 'closed' AND (?1 OR a.branch = ?2) GROUP BY month, d.name ORDER BY month`,
-    ...scope,
+     WHERE a.status = 'closed' GROUP BY month, d.name ORDER BY month`,
   );
   const balances = members.map((m) => ({ userId: m.id, name: m.full_name, balance: fromCents(m.balance_cents) }));
   const duties = members.map((m) => ({ userId: m.id, name: m.full_name, count: m.duties }));

@@ -1,7 +1,7 @@
 // Who manages what. An admin sees and manages the whole organization. A duty officer sees the people of their own
 // branch and manages that branch's auctions; an auction of another branch, or of the whole organization, they see only
 // when people of theirs are in it, and only to read. Settings everyone shares (the lists, duty types, opening prices)
-// and the site's own tools are for admins.
+// and the site's own tools are for admins. Results of closed auctions, and prices, are everyone's, in every branch.
 import { first, type UserRow } from './db';
 import { HttpError } from './env';
 
@@ -46,14 +46,6 @@ export function assertKeepsBranch(u: UserRow, current: string | null, requested:
   if (isAdmin(u) || requested === undefined || requested === null || requested === current) return;
   throw forbidden('רק מנהל יכול להעביר אדם לענף אחר');
 }
-
-/**
- * The auctions a person sees results of: of their branch, and any they took part in (in the pool, or holding a place).
- * ?{id} is the user's id and ?{branch} their branch; an admin's view adds `OR 1` around it.
- */
-export const IN_MY_RESULTS = (id: number, branch: number) => `(a.branch = ?${branch}
-  OR EXISTS (SELECT 1 FROM auction_pool mp WHERE mp.auction_id = a.id AND mp.user_id = ?${id})
-  OR EXISTS (SELECT 1 FROM auction_seats ms2 WHERE ms2.auction_id = a.id AND COALESCE(ms2.assignee_id, ms2.winner_id) = ?${id}))`;
 
 /** People of this branch are in the auction's pool. ?{branch} is the branch. */
 export const HAS_MY_PEOPLE = (branch: number) =>
