@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Analytics, LedgerRow } from '../../../shared/types';
+import type { Analytics, LedgerRow, Me } from '../../../shared/types';
 import { api, download } from '../../api';
 import { BarList, LineChart } from '../../charts';
 import { fmtDateTime, fmtNum, fmtSigned, LEDGER_LABEL } from '../../format';
 import { Badge, Button, Card, ErrorBox, Loading, PageTitle, Section, useAction } from '../../ui';
 
-export function AdminAnalytics() {
+export function AdminAnalytics({ me }: { me: Me }) {
   const [data, setData] = useState<Analytics | null>(null);
   const [ledger, setLedger] = useState<LedgerRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +34,7 @@ export function AdminAnalytics() {
 
   return (
     <div className="space-y-8">
-      <PageTitle>אנליטיקה ודוחות</PageTitle>
+      <PageTitle subtitle={me.role === 'officer' ? `ענף ${me.branch ?? '—'} בלבד: האנשים שלו והמכרזים שלו.` : undefined}>אנליטיקה ודוחות</PageTitle>
 
       <Card className={data.anomalies.length ? 'border-amber-300' : ''}>
         <h2 className="mb-2 font-semibold">חריגים (מעל שתי סטיות תקן)</h2>

@@ -63,7 +63,7 @@ export function SavedListsBar({
     setLoadedId(l.id);
     setForm(null);
     const gone = l.userIds.length - m.length;
-    toast(`נטענה הרשימה ״${l.name}״: ${m.length} משתתפים${gone ? `. ${gone} מהרשימה כבר לא פעילים ולא נטענו` : ''}`);
+    toast(`נטענה הרשימה ״${l.name}״: ${m.length} משתתפים${gone ? `. ${gone} מהרשימה לא נטענו: עזבו, או שאינם בענף של המכרז` : ''}`);
   };
 
   const openForm = () => {
@@ -178,13 +178,16 @@ export function PoolListsManager({
   lists,
   users,
   meta,
+  branch,
   onClose,
   onSaved,
 }: {
   lists: PoolList[];
-  /** Active members. */
+  /** Active members (of the duty officer's branch). */
   users: AdminUser[];
   meta: Lists;
+  /** A duty officer's branch: whoever moved out of it is skipped too. Null for an admin. */
+  branch: string | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -213,7 +216,7 @@ export function PoolListsManager({
       <div className="space-y-4">
         <p className="text-sm text-gray-600">
           רשימות פוטנציאל אישיות: רק אתה רואה אותן. כשפותחים מכרז, טוענים רשימה בלחיצה, והרשימות של סוג התורנות של המכרז מופיעות ראשונות.
-          מי שעזב מדולג כשטוענים.
+          מי שעזב, או שאינו בענף של המכרז, מדולג כשטוענים.
         </p>
         {lists.length === 0 ? (
           <Empty>אין עדיין רשימות.</Empty>
@@ -228,7 +231,7 @@ export function PoolListsManager({
                     <p className="font-medium">{l.name}</p>
                     <p className="text-xs text-gray-500">
                       {typeName(l.dutyTypeId)} · {here} אנשים
-                      {gone > 0 && <span className="text-amber-700"> · {gone} כבר לא פעילים</span>}
+                      {gone > 0 && <span className="text-amber-700"> · {gone} כבר לא פעילים{branch ? ` או לא בענף ${branch}` : ''}</span>}
                     </p>
                   </div>
                   <div className="flex gap-1">

@@ -7,6 +7,7 @@ import type { HandoverView } from '../shared/types';
 import { all, BANKRUPTCY_REFRESH, first, fromCents, run, type UserRow } from './db';
 import { HttpError } from './env';
 import { enqueueSwapNotice } from './notify';
+import { assertManagesAuction, managesBranch } from './scope';
 import { bad, balanceCents, cleanText, conflict, notFound } from './services';
 
 const forbidden = (msg: string) => new HttpError(403, msg);
@@ -139,9 +140,17 @@ export async function offerHandover(
 }
 
 export async function cancelHandover(db: D1Database, user: UserRow, handoverId: number, now: string): Promise<void> {
-  const h = await first<{ from_user: number; status: string }>(db, `SELECT from_user, status FROM handovers WHERE id = ?`, handoverId);
+  const h = await first<{ from_user: number; status: string; auction_id: string }>(
+    db,
+    `SELECT from_user, status, auction_id FROM handovers WHERE id = ?`,
+    handoverId,
+  );
   if (!h) throw notFound('ההצעה לא נמצאה');
-  if (h.from_user !== user.id && !isStaff(user)) throw forbidden('רק מי שהציע יכול לבטל');
+  if (h.from_user !== user.id) {
+    // Staff cancel offers in the auctions they manage.
+    if (!isStaff(user)) throw forbidden('רק מי שהציע יכול לבטל');
+    await assertManagesAuction(db, user, h.auction_id);
+  }
   const changed = await run(
     db,
     `UPDATE handovers SET status = 'cancelled', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'open'`,
@@ -265,8 +274,9 @@ export async function acceptHandover(db: D1Database, user: UserRow, handoverId: 
 }
 
 /**
- * Staff: give a place to anyone active who holds no other place of this auction, without a bonus. Any open offer for
- * that place is cancelled. `seatInput` picks the place (1 when the auction had one winner).
+ * Staff: give a place to anyone active who holds no other place of this auction, without a bonus (a duty officer: to
+ * someone of their branch). Any open offer for that place is cancelled. `seatInput` picks the place (1 when the
+ * auction had one winner).
  */
 export async function reassignDuty(
   db: D1Database,
@@ -282,8 +292,9 @@ export async function reassignDuty(
   if (a.status !== 'closed') throw conflict('אפשר להעביר רק תורנות ממכרז שנסגר');
   const to = Number(toUserId);
   if (!Number.isInteger(to) || to === a.holder_id) throw bad('צריך לבחור מישהו אחר');
-  const target = await first<{ status: string }>(db, `SELECT status FROM users WHERE id = ?`, to);
+  const target = await first<{ status: string; branch: string | null }>(db, `SELECT status, branch FROM users WHERE id = ?`, to);
   if (target?.status !== 'active') throw bad('אפשר להעביר רק למשתמש פעיל');
+  if (!managesBranch(staff, target.branch)) throw forbidden('אפשר להעביר רק למישהו מהענף שלך');
   if (await first(db, `SELECT 1 FROM auction_seats WHERE auction_id = ? AND COALESCE(assignee_id, winner_id) = ?`, a.id, to))
     throw bad('הוא כבר מבצע את התורנות הזו, במקום אחר');
 
@@ -333,6 +344,7 @@ export async function undoHandover(db: D1Database, staff: UserRow, handoverId: n
     handoverId,
   );
   if (!h) throw notFound('ההעברה לא נמצאה');
+  await assertManagesAuction(db, staff, h.auction_id);
   if (h.status !== 'done' || h.auction_status !== 'closed') throw conflict('אפשר לבטל רק העברה שבוצעה, במכרז שנסגר');
   if (h.holder_id !== h.to_user) throw conflict('אפשר לבטל רק את ההעברה האחרונה של התורנות');
   const token = crypto.randomUUID();

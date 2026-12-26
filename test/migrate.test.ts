@@ -39,6 +39,19 @@ it('upgrades a v1 database in place', async () => {
        VALUES ('a2', 1, 'פתוח', '2026-12-30T00:00:00.000Z', 'open', '2026-12-01T00:00:00.000Z', 2000)`,
     ),
     db.prepare(`INSERT INTO auction_pool (auction_id, user_id) VALUES ('a2', 1)`),
+    // For v17: two auctions with people from branches, one all from one branch and one mixed.
+    db.prepare(
+      `INSERT INTO users (auth_uid, email, full_name, branch, role, status, created_at) VALUES
+         ('u2', 'b@b.c', 'פרדס 1', 'פרדס', 'user', 'active', '2026-11-01T00:00:00.000Z'),
+         ('u3', 'c@b.c', 'פרדס 2', 'פרדס', 'user', 'active', '2026-11-01T00:00:00.000Z'),
+         ('u4', 'd@b.c', 'לשכה 1', 'לשכה', 'user', 'active', '2026-11-01T00:00:00.000Z')`,
+    ),
+    db.prepare(
+      `INSERT INTO auctions (id, duty_type_id, title, deadline, status, created_at) VALUES
+         ('a3', 1, 'ענפי', '2026-12-30T00:00:00.000Z', 'open', '2026-12-01T00:00:00.000Z'),
+         ('a4', 1, 'מעורב', '2026-12-30T00:00:00.000Z', 'open', '2026-12-01T00:00:00.000Z')`,
+    ),
+    db.prepare(`INSERT INTO auction_pool (auction_id, user_id) VALUES ('a3', 2), ('a3', 3), ('a4', 2), ('a4', 4)`),
     db.prepare(`INSERT INTO bids (auction_id, user_id, amount, source, updated_at) VALUES ('a2', 1, 75, 'manual', '2026-12-01T00:00:00.000Z')`),
     db.prepare(`UPDATE meta SET value = '5' WHERE key = 'schema_version'`),
     db.prepare(
@@ -85,4 +98,11 @@ it('upgrades a v1 database in place', async () => {
   expect(await db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'handovers_one_open'`).first<{ sql: string }>().then((r) => r?.sql)).toContain(
     '(auction_id, seat)',
   );
+  // v17: an auction whose pool is all from one branch belongs to it; mixed, without a branch, or empty: the whole organization.
+  expect(await db.prepare(`SELECT id, branch FROM auctions ORDER BY id`).all().then((r) => r.results)).toEqual([
+    { id: 'a1', branch: null },
+    { id: 'a2', branch: null },
+    { id: 'a3', branch: 'פרדס' },
+    { id: 'a4', branch: null },
+  ]);
 });

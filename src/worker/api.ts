@@ -11,6 +11,7 @@ import * as svc from './services';
 import { confirmVerification, pendingVerifications, sendVerification, verifiedBySite, verifyManually } from './verify';
 import { lastHealth, liveDeps, PUBLIC_MAX_AGE_MS, runHealth } from './health';
 import { addReport, publicReports, staffReports } from './reports';
+import { assertManagesAuction, assertManagesUser } from './scope';
 
 type Level = 'public' | 'unverified' | 'identity' | 'active' | 'staff' | 'admin';
 
@@ -113,7 +114,6 @@ route('PUT', '/api/auto-bids', 'active', async (c) => {
   return svc.getAutoBids(c.db, c.user.id);
 });
 
-// ---- duty officers and admins
 // ---- handovers: passing a duty on after the auction
 route('GET', '/api/duties/:id/candidates', 'active', async (c) => handovers.candidates(c.db, c.user, c.params[0]));
 route('POST', '/api/handovers', 'active', async (c) => handovers.offerHandover(c.db, c.user, await c.body(), c.now), true);
@@ -142,26 +142,43 @@ route('POST', '/api/handovers/:id/cancel', 'active', async (c) => {
   return ok;
 });
 
-route('GET', '/api/admin/users', 'staff', async (c) => svc.adminUsers(c.db));
+// ---- duty officers and admins
+// An admin manages the whole organization. A duty officer manages the people and auctions of their own branch: every
+// route on a person or an auction checks that first (see scope.ts). Shared settings and the site's tools are admin only.
+
+/** The person in the path, once the caller may act on them. */
+const managedUser = async (c: Ctx) => {
+  const id = intParam(c);
+  await assertManagesUser(c.db, c.user, id);
+  return id;
+};
+/** The auction in the path, once the caller may manage it. */
+const managedAuction = async (c: Ctx) => {
+  await assertManagesAuction(c.db, c.user, c.params[0]);
+  return c.params[0];
+};
+
+route('GET', '/api/admin/users', 'staff', async (c) => svc.adminUsers(c.db, c.user));
 route('POST', '/api/admin/users/:id/approve', 'staff', async (c) => {
-  await svc.approveUser(c.db, intParam(c), await c.body<svc.UserDetailsInput>(), c.now);
+  await svc.approveUser(c.db, c.user, await managedUser(c), await c.body<svc.UserDetailsInput>(), c.now);
   return ok;
 });
 route('POST', '/api/admin/users/:id/reject', 'staff', async (c) => {
-  await svc.rejectUser(c.db, intParam(c));
+  await svc.rejectUser(c.db, await managedUser(c));
   return ok;
 });
 route('PATCH', '/api/admin/users/:id', 'staff', async (c) => {
-  await svc.updateUser(c.db, intParam(c), await c.body());
+  await svc.updateUser(c.db, c.user, await managedUser(c), await c.body());
   return ok;
 });
 route('POST', '/api/admin/users/:id/leave', 'staff', async (c) => {
-  await svc.leaveUser(c.db, c.user, intParam(c), c.now);
+  await svc.leaveUser(c.db, c.user, await managedUser(c), c.now);
   return ok;
 });
 route('POST', '/api/admin/users/:id/adjust', 'staff', async (c) => {
+  const id = await managedUser(c);
   const { amount, note } = await c.body<{ amount: unknown; note: unknown }>();
-  await svc.adjustBalance(c.db, c.user, intParam(c), amount, note, c.now);
+  await svc.adjustBalance(c.db, c.user, id, amount, note, c.now);
   return ok;
 });
 route('POST', '/api/admin/users/:id/role', 'admin', async (c) => {
@@ -170,20 +187,21 @@ route('POST', '/api/admin/users/:id/role', 'admin', async (c) => {
   return ok;
 });
 
-route('POST', '/api/admin/lists', 'staff', async (c) => {
+// Lists, duty types and opening prices are shared by every branch: an admin sets them.
+route('POST', '/api/admin/lists', 'admin', async (c) => {
   const { kind, value } = await c.body<{ kind: unknown; value: unknown }>();
   await svc.addListValue(c.db, kind, value);
   return svc.getLists(c.db);
 });
-route('DELETE', '/api/admin/lists/:id', 'staff', async (c) => {
+route('DELETE', '/api/admin/lists/:id', 'admin', async (c) => {
   await svc.deleteListValue(c.db, intParam(c));
   return svc.getLists(c.db);
 });
-route('POST', '/api/admin/duty-types', 'staff', async (c) => {
+route('POST', '/api/admin/duty-types', 'admin', async (c) => {
   await svc.addDutyType(c.db, await c.body());
   return svc.getLists(c.db);
 });
-route('PATCH', '/api/admin/duty-types/:id', 'staff', async (c) => {
+route('PATCH', '/api/admin/duty-types/:id', 'admin', async (c) => {
   await svc.updateDutyType(c.db, intParam(c), await c.body());
   return svc.getLists(c.db);
 });
@@ -197,24 +215,28 @@ route('DELETE', '/api/admin/pool-lists/:id', 'staff', async (c) => {
   return ok;
 });
 
-route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db));
+route('GET', '/api/admin/auctions', 'staff', async (c) => svc.adminAuctions(c.db, c.user));
 route('PUT', '/api/admin/auctions/:id/bids/:user', 'staff', async (c) => {
-  await svc.staffSetBid(c.db, c.user, c.params[0], intParam(c, 1), await c.body<{ amount?: unknown; reason?: unknown }>(), c.now);
+  const id = await managedAuction(c);
+  await svc.staffSetBid(c.db, c.user, id, intParam(c, 1), await c.body<{ amount?: unknown; reason?: unknown }>(), c.now);
   return ok;
 });
 // Mark someone in an open auction's pool as unable to win it, or clear the mark: { noWin, note }.
 route('PUT', '/api/admin/auctions/:id/pool/:user', 'staff', async (c) => {
-  await svc.setNoWin(c.db, c.user, c.params[0], intParam(c, 1), await c.body<{ noWin?: unknown; note?: unknown }>(), c.now);
+  const id = await managedAuction(c);
+  await svc.setNoWin(c.db, c.user, id, intParam(c, 1), await c.body<{ noWin?: unknown; note?: unknown }>(), c.now);
   return ok;
 });
+// { ...the auction, branch }: an officer's auctions are in their branch; an admin picks one, or the whole organization.
 route('POST', '/api/admin/auctions', 'staff', async (c) => svc.createAuction(c.db, c.user, await c.body<CreateAuctionInput>(), c.now, c.rng), true);
 route(
   'POST',
   '/api/admin/auctions/:id/pool',
   'staff',
   async (c) => {
+    const id = await managedAuction(c);
     const { add, remove, allowExempt } = await c.body<{ add: unknown; remove: unknown; allowExempt?: unknown }>();
-    await svc.editPool(c.db, c.params[0], add, remove, c.now, allowExempt === true);
+    await svc.editPool(c.db, c.user, id, add, remove, c.now, allowExempt === true);
     return ok;
   },
   true,
@@ -224,7 +246,7 @@ route(
   '/api/admin/auctions/:id/close',
   'staff',
   async (c) => {
-    await svc.closeAuction(c.db, c.params[0], c.now, c.rng, { early: true, actorId: c.user.id });
+    await svc.closeAuction(c.db, await managedAuction(c), c.now, c.rng, { early: true, actorId: c.user.id });
     return ok;
   },
   true,
@@ -234,7 +256,7 @@ route(
   '/api/admin/auctions/:id/cancel',
   'staff',
   async (c) => {
-    await svc.cancelAuction(c.db, c.params[0], c.now);
+    await svc.cancelAuction(c.db, await managedAuction(c), c.now);
     return ok;
   },
   true,
@@ -244,8 +266,9 @@ route(
   '/api/admin/auctions/:id/void',
   'staff',
   async (c) => {
+    const id = await managedAuction(c);
     const { note } = await c.body<{ note: unknown }>();
-    await svc.voidAuction(c.db, c.user, c.params[0], note, c.now);
+    await svc.voidAuction(c.db, c.user, id, note, c.now);
     return ok;
   },
   true,
@@ -256,13 +279,15 @@ route(
   '/api/admin/auctions/:id/reassign',
   'staff',
   async (c) => {
+    const id = await managedAuction(c);
     // seat: which place to move, when the auction had several winners (left out = 1).
     const { userId, seat } = await c.body<{ userId: unknown; seat?: unknown }>();
-    await handovers.reassignDuty(c.db, c.user, c.params[0], seat, userId, c.now);
+    await handovers.reassignDuty(c.db, c.user, id, seat, userId, c.now);
     return ok;
   },
   true,
 );
+// The handover's auction is checked inside: only whoever manages it can undo it.
 route(
   'POST',
   '/api/admin/handovers/:id/undo',
@@ -274,24 +299,26 @@ route(
   true,
 );
 
-route('GET', '/api/admin/mail', 'staff', async (c) => mailStatus(c.db, c.env, c.now));
-route('GET', '/api/admin/health', 'staff', async (c) => lastHealth(c.db));
-route('GET', '/api/admin/reports', 'staff', async (c) => staffReports(c.db));
-route('POST', '/api/admin/health', 'staff', async (c) => runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now, { probe: true }));
+// The site's own tools: email, its check of the settings, and what browsers reported.
+route('GET', '/api/admin/mail', 'admin', async (c) => mailStatus(c.db, c.env, c.now));
+route('GET', '/api/admin/health', 'admin', async (c) => lastHealth(c.db));
+route('GET', '/api/admin/reports', 'admin', async (c) => staffReports(c.db));
+route('POST', '/api/admin/health', 'admin', async (c) => runHealth(c.db, c.env, liveDeps(c.env, c.mailer), c.now, { probe: true }));
+// Sign-ups not verified yet belong to no branch: any duty officer may confirm an address for someone they know.
 route('GET', '/api/admin/verifications', 'staff', async (c) => pendingVerifications(c.db, c.now));
 route('POST', '/api/admin/verifications/:uid/verify', 'staff', async (c) => {
   await verifyManually(c.db, c.user.id, c.params[0], c.now);
   return ok;
 });
-route('POST', '/api/admin/mail/test', 'staff', async (c) => {
+route('POST', '/api/admin/mail/test', 'admin', async (c) => {
   await sendTestMail(c.env, c.mailer, { email: c.user.email, name: c.user.full_name ?? '' }, c.now);
   return ok;
 });
 
-route('GET', '/api/admin/analytics', 'staff', async (c) => svc.analytics(c.db));
-route('GET', '/api/admin/ledger', 'staff', async (c) => svc.allLedger(c.db));
-route('GET', '/api/admin/export/ledger.csv', 'staff', async (c) => csvResponse(await svc.ledgerCsv(c.db), 'ledger.csv'));
-route('GET', '/api/admin/export/users.csv', 'staff', async (c) => csvResponse(await svc.usersCsv(c.db), 'users.csv'));
+route('GET', '/api/admin/analytics', 'staff', async (c) => svc.analytics(c.db, c.user));
+route('GET', '/api/admin/ledger', 'staff', async (c) => svc.allLedger(c.db, c.user));
+route('GET', '/api/admin/export/ledger.csv', 'staff', async (c) => csvResponse(await svc.ledgerCsv(c.db, c.user), 'ledger.csv'));
+route('GET', '/api/admin/export/users.csv', 'staff', async (c) => csvResponse(await svc.usersCsv(c.db, c.user), 'users.csv'));
 
 function csvResponse(body: string, name: string): Response {
   return new Response(body, {

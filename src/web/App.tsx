@@ -130,22 +130,24 @@ const USER_NAV = [
   { path: '/history', label: 'היסטוריה' },
   { path: '/how', label: 'איך זה עובד' },
 ];
+/** Settings are shared by every branch, so only admins see them. */
 const STAFF_NAV = [
-  { path: '/admin/auctions', label: 'ניהול מכרזים' },
-  { path: '/admin/users', label: 'משתמשים' },
-  { path: '/admin/settings', label: 'הגדרות' },
-  { path: '/admin/analytics', label: 'אנליטיקה' },
+  { path: '/admin/auctions', label: 'ניהול מכרזים', adminOnly: false },
+  { path: '/admin/users', label: 'משתמשים', adminOnly: false },
+  { path: '/admin/settings', label: 'הגדרות', adminOnly: true },
+  { path: '/admin/analytics', label: 'אנליטיקה', adminOnly: false },
 ];
 
 function Shell({ me, refreshMe }: { me: Me; refreshMe: () => Promise<void> }) {
   const route = useHashRoute();
-  const staff = me.role === 'admin' || me.role === 'officer';
-  const nav = staff ? [...USER_NAV, ...STAFF_NAV] : USER_NAV;
+  const admin = me.role === 'admin';
+  const staff = admin || me.role === 'officer';
+  const nav = staff ? [...USER_NAV, ...STAFF_NAV.filter((n) => admin || !n.adminOnly)] : USER_NAV;
   const page = (() => {
     if (staff && route.startsWith('/admin/auctions')) return <AdminAuctions me={me} />;
     if (staff && route.startsWith('/admin/users')) return <AdminUsers me={me} />;
-    if (staff && route.startsWith('/admin/settings')) return <AdminSettings />;
-    if (staff && route.startsWith('/admin/analytics')) return <AdminAnalytics />;
+    if (admin && route.startsWith('/admin/settings')) return <AdminSettings />;
+    if (staff && route.startsWith('/admin/analytics')) return <AdminAnalytics me={me} />;
     if (route.startsWith('/profile')) return <Profile me={me} />;
     if (route.startsWith('/history')) return <History />;
     if (route.startsWith('/how')) return <HowItWorks />;
@@ -168,7 +170,13 @@ function Shell({ me, refreshMe }: { me: Me; refreshMe: () => Promise<void> }) {
           <div className="flex items-center gap-2 text-sm">
             <span className="hidden text-gray-600 sm:inline">
               {me.fullName}
-              {me.role !== 'user' && <span className="text-gray-400"> · {ROLE_LABEL[me.role]}</span>}
+              {me.role !== 'user' && (
+                <span className="text-gray-400">
+                  {' '}
+                  · {ROLE_LABEL[me.role]}
+                  {me.role === 'officer' && me.branch ? `, ${me.branch}` : ''}
+                </span>
+              )}
             </span>
             <span className={`rounded-full px-3 py-1 font-semibold ${me.bankruptSince ? 'bg-red-100 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>
               {fmtNum(me.balance)} שיבולים

@@ -319,6 +319,15 @@ export interface AdminAuction extends LegacyResult {
   openingPrice: number | null;
   status: AuctionStatus;
   method: Method | null;
+  /** The branch whose duty officer manages it; null = the whole organization, which only admins manage. */
+  branch: string | null;
+  /**
+   * False: a duty officer sees it only because people of theirs are in it. Then nothing can be changed, and pool,
+   * bidChanges and handovers hold only their own people.
+   */
+  canManage: boolean;
+  /** Everyone in the pool, also those not listed in `pool`. */
+  poolSize: number;
   /** How many winners it is for. */
   seatsWanted: number;
   /** The places filled, seat 1 first. */
@@ -353,6 +362,11 @@ export interface PoolListInput {
 }
 
 export interface CreateAuctionInput {
+  /**
+   * The branch it belongs to; null = the whole organization (admins only). Left out: a duty officer's own branch, or the
+   * whole organization for an admin. An auction of a branch is for people of that branch only.
+   */
+  branch?: string | null;
   dutyTypeId: number;
   title: string;
   description: string;

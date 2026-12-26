@@ -53,6 +53,7 @@ import { HttpError, type Env } from './env';
 import { handoversOf, myHandovers } from './handovers';
 import { enqueueNotice, WHEN_LOCKED, WHEN_OPEN } from './notify';
 import { loadPriceHistory } from './prices';
+import { assertKeepsBranch, HAS_MY_PEOPLE, IN_MY_RESULTS, isAdmin, managesBranch, ownBranch, scopeParams } from './scope';
 
 const STALE_LOCK_MS = 2 * 60 * 1000;
 const MAX_BID = 100_000;
@@ -428,9 +429,15 @@ export async function dashboard(db: D1Database, u: UserRow, now: string): Promis
     u.id,
     dayAgo,
   );
+  // Results of the person's branch, and of auctions they took part in; an admin sees every result.
   const recent = await all<ClosedRow>(
     db,
-    `SELECT ${CLOSED_COLS} ${CLOSED_FROM} WHERE a.status IN ('closed', 'void', 'cancelled') ORDER BY COALESCE(a.closed_at, a.created_at) DESC LIMIT 30`,
+    `SELECT ${CLOSED_COLS} ${CLOSED_FROM}
+     WHERE a.status IN ('closed', 'void', 'cancelled') AND (?1 OR ${IN_MY_RESULTS(2, 3)})
+     ORDER BY COALESCE(a.closed_at, a.created_at) DESC LIMIT 30`,
+    isAdmin(u) ? 1 : 0,
+    u.id,
+    u.branch,
   );
   const seats = await seatsOf(db, [...new Set([...myDuties, ...recent].map((r) => r.id))]);
   return {
@@ -540,9 +547,26 @@ export async function placeBid(db: D1Database, u: UserRow, auctionId: string, am
  */
 export async function priceHistory(db: D1Database, viewer: UserRow, auctionId: string): Promise<PriceHistory> {
   const r = await loadPriceHistory(db, auctionId);
-  if (!r) throw notFound('המכרז לא נמצא');
+  if (!r || !(await canSeeAuction(db, viewer, auctionId))) throw notFound('המכרז לא נמצא');
   if (r.running && viewer.role === 'user') throw new HttpError(403, 'הגרף מתפרסם כשהמכרז נסגר');
   return r.history;
+}
+
+/**
+ * An admin sees every auction. Anyone sees those of their branch and those they took part in; a duty officer also sees
+ * any auction with people of their branch in it (to read).
+ */
+async function canSeeAuction(db: D1Database, viewer: UserRow, auctionId: string): Promise<boolean> {
+  if (isAdmin(viewer)) return true;
+  const row = await first<{ ok: number }>(
+    db,
+    `SELECT 1 AS ok FROM auctions a WHERE a.id = ?1 AND (${IN_MY_RESULTS(2, 3)} OR (?4 AND ${HAS_MY_PEOPLE(3)}))`,
+    auctionId,
+    viewer.id,
+    ownBranch(viewer),
+    viewer.role === 'officer' ? 1 : 0,
+  );
+  return row !== null;
 }
 
 // ---------------------------------------------------------------- bids: staff corrections
@@ -737,6 +761,37 @@ function parseDate(value: unknown, field: string, required: boolean): string | n
 }
 
 /**
+ * The branch a new auction belongs to. A duty officer opens auctions in their own branch only. An admin picks a branch,
+ * or the whole organization (null), which is also what an admin gets when leaving it out.
+ */
+async function auctionBranch(db: D1Database, actor: UserRow, input: unknown): Promise<string | null> {
+  if (!isAdmin(actor)) {
+    const mine = ownBranch(actor);
+    if (!mine) throw new HttpError(403, 'לא רשום לך ענף, ולכן אי אפשר לפתוח מכרז. מנהל יכול לעדכן את הענף שלך.');
+    if (input === null) throw new HttpError(403, 'רק מנהל יכול לפתוח מכרז של כלל הארגון');
+    if (input !== undefined && input !== '' && input !== mine) throw new HttpError(403, 'אפשר לפתוח מכרז רק בענף שלך');
+    return mine;
+  }
+  if (input === undefined || input === null || input === '') return null;
+  const branch = cleanText(input, 'ענף', 80);
+  // A branch taken off the list still counts while people belong to it.
+  const known =
+    (await getLists(db)).branches.some((b) => b.value === branch) ||
+    (await first(db, `SELECT 1 FROM users WHERE status = 'active' AND branch = ?`, branch)) !== null;
+  if (!known) throw bad('ענף: ערך לא ברשימה');
+  return branch;
+}
+
+/** An auction of a branch is for people of that branch; people of several branches go in an auction of the whole organization. */
+function assertPoolInBranch(actor: UserRow, branch: string | null, people: { full_name: string; branch: string | null }[]): void {
+  if (branch === null) return;
+  const outside = people.filter((m) => m.branch !== branch).map((m) => m.full_name);
+  if (!outside.length) return;
+  if (!isAdmin(actor)) throw new HttpError(403, `אפשר לצרף רק אנשים מהענף שלך. לא מהענף: ${outside.join(', ')}`);
+  throw bad(`במכרז של ענף ${branch} אפשר לצרף רק אנשים מהענף. לא מהענף: ${outside.join(', ')}. מכרז לכמה ענפים פותחים לכלל הארגון.`);
+}
+
+/**
  * Publishing approves the pool. If someone in it is bankrupt, there is no auction: the bankrupt take the places at
  * once, longest bankrupt first, and any place left is drawn among the rest (forced allocation).
  * Otherwise the auction opens and enabled auto-bids enter immediately as regular bids.
@@ -772,6 +827,8 @@ export async function createAuction(
   const members = new Map((await activeMembers(db)).map((m) => [m.id, m]));
   const missing = poolIds.filter((id) => !members.has(id));
   if (missing.length) throw bad('בפוטנציאל יש מי שאינו משתמש פעיל');
+  const branch = await auctionBranch(db, actor, input.branch);
+  assertPoolInBranch(actor, branch, poolIds.map((id) => members.get(id)!));
   const exempt = await approvedExemptUserIds(db, type.id);
   const exemptIds = poolIds.filter((id) => exempt.has(id));
   // Exemptions are not always total: staff may include someone exempt, but only after seeing the warning.
@@ -794,8 +851,8 @@ export async function createAuction(
   const insertAuction = db
     .prepare(
       `INSERT INTO auctions (id, duty_type_id, title, description, duty_start, duty_end, deadline, status, method, seats,
-         created_by, created_at, closed_at, opening_price_cents)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+         created_by, created_at, closed_at, opening_price_cents, branch)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
     )
     .bind(
       id,
@@ -812,6 +869,7 @@ export async function createAuction(
       now,
       forced ? now : null,
       openingCents,
+      branch,
     );
   const insertPool = db
     .prepare(
@@ -861,10 +919,18 @@ export async function createAuction(
 // ---------------------------------------------------------------- auctions: change
 
 /** Pool edits after publishing: removed people lose their bid, added people can bid. No forced allocation. */
-export async function editPool(db: D1Database, auctionId: string, addInput: unknown, removeInput: unknown, now: string, allowExempt = false) {
-  const a = await first<{ status: string; duty_type_id: number; opening_price_cents: number | null; seats: number }>(
+export async function editPool(
+  db: D1Database,
+  actor: UserRow,
+  auctionId: string,
+  addInput: unknown,
+  removeInput: unknown,
+  now: string,
+  allowExempt = false,
+) {
+  const a = await first<{ status: string; duty_type_id: number; opening_price_cents: number | null; seats: number; branch: string | null }>(
     db,
-    `SELECT status, duty_type_id, opening_price_cents, seats FROM auctions WHERE id = ?`,
+    `SELECT status, duty_type_id, opening_price_cents, seats, branch FROM auctions WHERE id = ?`,
     auctionId,
   );
   if (!a) throw notFound('המכרז לא נמצא');
@@ -876,6 +942,7 @@ export async function editPool(db: D1Database, auctionId: string, addInput: unkn
   const add = idList(addInput).filter((id) => !current.has(id));
   const remove = idList(removeInput).filter((id) => current.has(id));
   for (const id of add) if (!members.has(id)) throw bad('אפשר להוסיף רק משתמשים פעילים');
+  assertPoolInBranch(actor, a.branch, add.map((id) => members.get(id)!));
   const exemptIds = add.filter((id) => exempt.has(id));
   if (exemptIds.length && !allowExempt)
     throw conflict(`פטורים מסוג התורנות הזה: ${exemptIds.map((id) => members.get(id)!.full_name).join(', ')}. כדי להוסיף אותם צריך לאשר.`);
@@ -1135,7 +1202,13 @@ export async function closeDueAuctions(db: D1Database, now: string, rng: Rng): P
 
 // ---------------------------------------------------------------- auctions: staff view
 
-export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
+/**
+ * The auctions staff see. An admin: every auction. A duty officer: their branch's, which they manage, and any other with
+ * people of their branch in it, to read only: of those, only their own people are listed, with their bids, handovers
+ * and staff changes. The places and the lowest bid stay whole, as everyone in the pool sees them.
+ */
+export async function adminAuctions(db: D1Database, actor: UserRow): Promise<AdminAuction[]> {
+  const [everyone, branch] = scopeParams(actor);
   const rows = await all<{
     id: string;
     title: string;
@@ -1149,6 +1222,7 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
     status: AdminAuction['status'] | 'closing' | 'voiding';
     method: AdminAuction['method'];
     seats: number;
+    branch: string | null;
     created_by_name: string | null;
     created_at: string;
     closed_at: string | null;
@@ -1157,12 +1231,20 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
     db,
     `SELECT a.id, a.title, a.description, a.duty_type_id, d.name AS duty_type_name, a.duty_start, a.duty_end, a.deadline,
        COALESCE(a.opening_price_cents, d.opening_price_cents) AS opening_cents,
-       a.status, a.method, a.seats, c.full_name AS created_by_name, a.created_at, a.closed_at, a.note
+       a.status, a.method, a.seats, a.branch, c.full_name AS created_by_name, a.created_at, a.closed_at, a.note
      FROM auctions a JOIN duty_types d ON d.id = a.duty_type_id LEFT JOIN users c ON c.id = a.created_by
+     WHERE ?1 OR a.branch = ?2 OR ${HAS_MY_PEOPLE(2)}
      ORDER BY a.created_at DESC LIMIT 100`,
+    everyone,
+    branch,
   );
+  const ids = JSON.stringify(rows.map((a) => a.id));
   const handovers = await handoversOf(db, rows.map((a) => a.id));
   const seats = await seatsOf(db, rows.map((a) => a.id));
+  // An officer's own people, for the auctions they only read.
+  const mine = everyone
+    ? new Set<number>()
+    : new Set((await all<{ id: number }>(db, `SELECT id FROM users WHERE branch = ?`, branch)).map((r) => r.id));
   const poolRows = await all<{
     auction_id: string;
     user_id: number;
@@ -1183,11 +1265,13 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
      FROM auction_pool p JOIN users u ON u.id = p.user_id
      LEFT JOIN bids b ON b.auction_id = p.auction_id AND b.user_id = p.user_id
      LEFT JOIN users nb ON nb.id = p.no_win_by
-     WHERE p.auction_id IN (SELECT id FROM auctions ORDER BY created_at DESC LIMIT 100)
+     WHERE p.auction_id IN (SELECT value FROM json_each(?))
      ORDER BY u.full_name`,
+    ids,
   );
   const changeRows = await all<{
     auction_id: string;
+    user_id: number;
     user_name: string;
     old_amount: number;
     old_source: 'manual' | 'auto';
@@ -1197,16 +1281,20 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
     created_at: string;
   }>(
     db,
-    `SELECT bc.auction_id, u.full_name AS user_name, bc.old_amount, bc.old_source, bc.new_amount, bc.reason,
+    `SELECT bc.auction_id, bc.user_id, u.full_name AS user_name, bc.old_amount, bc.old_source, bc.new_amount, bc.reason,
        s.full_name AS by_name, bc.created_at
      FROM bid_changes bc JOIN users u ON u.id = bc.user_id JOIN users s ON s.id = bc.created_by
-     WHERE bc.auction_id IN (SELECT id FROM auctions ORDER BY created_at DESC LIMIT 100)
+     WHERE bc.auction_id IN (SELECT value FROM json_each(?))
      ORDER BY bc.id`,
+    ids,
   );
   return rows.map((a) => {
+    const canManage = managesBranch(actor, a.branch);
+    // In an auction they only read, an officer sees their own people and no one else.
+    const shows = (userId: number | null) => canManage || (userId !== null && mine.has(userId));
     const pool = poolRows.filter((p) => p.auction_id === a.id);
     const bidChanges: BidChange[] = changeRows
-      .filter((r) => r.auction_id === a.id)
+      .filter((r) => r.auction_id === a.id && shows(r.user_id))
       .map((r) => ({
         userName: r.user_name,
         oldAmount: r.old_amount,
@@ -1230,13 +1318,16 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
       openingPrice: fromCentsOrNull(a.opening_cents),
       status,
       method: a.method,
+      branch: a.branch,
+      canManage,
       ...legacyResult(seats.get(a.id) ?? []),
       seatsWanted: a.seats,
       seats: seats.get(a.id) ?? [],
-      handovers: handovers.get(a.id) ?? [],
+      handovers: (handovers.get(a.id) ?? []).filter((h) => shows(h.fromId) || shows(h.toId) || shows(h.targetId)),
       lowest: amounts.length ? Math.min(...amounts) : null,
       bidCount: amounts.length,
-      pool: pool.map((p) => ({
+      poolSize: pool.length,
+      pool: pool.filter((p) => shows(p.user_id)).map((p) => ({
         userId: p.user_id,
         name: p.name,
         branch: p.branch,
@@ -1261,11 +1352,13 @@ export async function adminAuctions(db: D1Database): Promise<AdminAuction[]> {
 
 // ---------------------------------------------------------------- users: staff actions
 
-export async function adminUsers(db: D1Database): Promise<AdminUser[]> {
+/** Everyone who registered, for an admin; for a duty officer, the people of their branch (those waiting for approval too). */
+export async function adminUsers(db: D1Database, actor: UserRow): Promise<AdminUser[]> {
   const rows = await all<UserRow & { balance_cents: number; duties: number }>(
     db,
     `SELECT u.*, ${BALANCE_SQL} AS balance_cents, ${DUTIES_SQL} AS duties FROM users u
-     WHERE u.status != 'new' ORDER BY CASE u.status WHEN 'pending' THEN 0 ELSE 1 END, u.full_name`,
+     WHERE u.status != 'new' AND (?1 OR u.branch = ?2) ORDER BY CASE u.status WHEN 'pending' THEN 0 ELSE 1 END, u.full_name`,
+    ...scopeParams(actor),
   );
   const ex = await all<{ user_id: number; duty_type_id: number; status: 'requested' | 'approved' }>(
     db,
@@ -1317,10 +1410,14 @@ async function detailsFrom(db: D1Database, u: UserRow, input: UserDetailsInput) 
   return { fullName, exemptionNote, ...details };
 }
 
-/** Approval, with whatever the approver corrected: name, branch, rank, service status, exemptions. One step. */
-export async function approveUser(db: D1Database, userId: number, input: UserDetailsInput, now: string): Promise<void> {
+/**
+ * Approval, with whatever the approver corrected: name, rank, service status, exemptions, and (an admin) the branch.
+ * One step.
+ */
+export async function approveUser(db: D1Database, actor: UserRow, userId: number, input: UserDetailsInput, now: string): Promise<void> {
   const u = await getUser(db, userId);
   if (u.status !== 'pending') throw conflict('המשתמש לא ממתין לאישור');
+  assertKeepsBranch(actor, u.branch, input.branch);
   const ids = idList(input.exemptionDutyTypeIds);
   const d = await detailsFrom(db, u, input);
   await db.batch([
@@ -1350,8 +1447,9 @@ export async function rejectUser(db: D1Database, userId: number): Promise<void> 
   if (changed !== 1) throw conflict('המשתמש לא ממתין לאישור');
 }
 
-export async function updateUser(db: D1Database, userId: number, input: UserDetailsInput): Promise<void> {
+export async function updateUser(db: D1Database, actor: UserRow, userId: number, input: UserDetailsInput): Promise<void> {
   const u = await getUser(db, userId);
+  assertKeepsBranch(actor, u.branch, input.branch);
   const d = await detailsFrom(db, u, input);
   const stmts = [
     db
@@ -1519,8 +1617,11 @@ export async function myPoolLists(db: D1Database, actor: UserRow): Promise<PoolL
   return rows.map(toPoolList);
 }
 
-/** Name, duty type and members, checked. Members are kept only while active: whoever left is dropped on save. */
-async function poolListValues(db: D1Database, input: { name?: unknown; dutyTypeId?: unknown; userIds?: unknown }) {
+/**
+ * Name, duty type and members, checked. Members are kept only while active and, for a duty officer, in their branch:
+ * whoever left, or moved to another branch, is dropped on save.
+ */
+async function poolListValues(db: D1Database, actor: UserRow, input: { name?: unknown; dutyTypeId?: unknown; userIds?: unknown }) {
   const name = cleanText(input.name, 'שם הרשימה', POOL_LIST_NAME_MAX);
   let dutyTypeId: number | null = null;
   if (input.dutyTypeId !== null && input.dutyTypeId !== undefined && input.dutyTypeId !== '') {
@@ -1534,14 +1635,15 @@ async function poolListValues(db: D1Database, input: { name?: unknown; dutyTypeI
         (
           await all<{ id: number }>(
             db,
-            `SELECT id FROM users WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))`,
+            `SELECT id FROM users WHERE status = 'active' AND id IN (SELECT value FROM json_each(?1)) AND (?2 OR branch = ?3)`,
             JSON.stringify(requested),
+            ...scopeParams(actor),
           )
         ).map((r) => r.id),
       )
     : new Set<number>();
   const userIds = requested.filter((id) => active.has(id));
-  if (!userIds.length) throw bad('ברשימה צריך להיות לפחות אדם אחד פעיל');
+  if (!userIds.length) throw bad(isAdmin(actor) ? 'ברשימה צריך להיות לפחות אדם אחד פעיל' : 'ברשימה צריך להיות לפחות אדם אחד פעיל מהענף שלך');
   return { name, dutyTypeId, userIds };
 }
 
@@ -1554,7 +1656,7 @@ export async function createPoolList(
   input: { name?: unknown; dutyTypeId?: unknown; userIds?: unknown },
   now: string,
 ): Promise<PoolList> {
-  const v = await poolListValues(db, input);
+  const v = await poolListValues(db, actor, input);
   const count = await first<{ n: number }>(db, `SELECT COUNT(*) AS n FROM pool_lists WHERE owner_id = ?`, actor.id);
   if ((count?.n ?? 0) >= MAX_POOL_LISTS) throw conflict(`אפשר לשמור עד ${MAX_POOL_LISTS} רשימות. כדאי למחוק רשימה שכבר לא בשימוש.`);
   try {
@@ -1589,7 +1691,7 @@ export async function updatePoolList(
   now: string,
 ): Promise<PoolList> {
   if (!(await first(db, `SELECT 1 FROM pool_lists WHERE id = ? AND owner_id = ?`, id, actor.id))) throw notFound('הרשימה לא נמצאה');
-  const v = await poolListValues(db, input);
+  const v = await poolListValues(db, actor, input);
   try {
     const changed = await run(
       db,
@@ -1616,17 +1718,21 @@ export async function deletePoolList(db: D1Database, actor: UserRow, id: number)
 
 // ---------------------------------------------------------------- analytics
 
-export async function analytics(db: D1Database): Promise<Analytics> {
+/** The whole organization for an admin; for a duty officer, the people of their branch and its auctions. */
+export async function analytics(db: D1Database, actor: UserRow): Promise<Analytics> {
+  const scope = scopeParams(actor);
   const members = await all<{ id: number; full_name: string; branch: string | null; email: string; bankrupt_since: string | null; balance_cents: number; duties: number }>(
     db,
     `SELECT u.id, u.full_name, u.branch, u.email, u.bankrupt_since, ${BALANCE_SQL} AS balance_cents, ${DUTIES_SQL} AS duties
-     FROM users u WHERE u.status = 'active'`,
+     FROM users u WHERE u.status = 'active' AND (?1 OR u.branch = ?2)`,
+    ...scope,
   );
   const trends = await all<{ month: string; duty_type_name: string; avg_cents: number }>(
     db,
     `SELECT substr(a.closed_at, 1, 7) AS month, d.name AS duty_type_name, AVG(s.price_cents) AS avg_cents
      FROM auction_seats s JOIN auctions a ON a.id = s.auction_id JOIN duty_types d ON d.id = a.duty_type_id
-     WHERE a.status = 'closed' GROUP BY month, d.name ORDER BY month`,
+     WHERE a.status = 'closed' AND (?1 OR a.branch = ?2) GROUP BY month, d.name ORDER BY month`,
+    ...scope,
   );
   const balances = members.map((m) => ({ userId: m.id, name: m.full_name, balance: fromCents(m.balance_cents) }));
   const duties = members.map((m) => ({ userId: m.id, name: m.full_name, count: m.duties }));
@@ -1653,8 +1759,9 @@ export async function analytics(db: D1Database): Promise<Analytics> {
   };
 }
 
-export async function allLedger(db: D1Database): Promise<LedgerRow[]> {
-  return ledgerRows(db, '', [], 2000);
+/** The ledger of everyone, for an admin; for a duty officer, of the people of their branch. */
+export async function allLedger(db: D1Database, actor: UserRow): Promise<LedgerRow[]> {
+  return ledgerRows(db, `WHERE (?1 OR u.branch = ?2)`, scopeParams(actor), 2000);
 }
 
 // ---------------------------------------------------------------- CSV
@@ -1679,16 +1786,16 @@ const KIND_HE: Record<LedgerRow['kind'], string> = {
   bonus: 'בונוס החלפה',
 };
 
-export async function ledgerCsv(db: D1Database): Promise<string> {
-  const rows = await ledgerRows(db, '', [], 100_000);
+export async function ledgerCsv(db: D1Database, actor: UserRow): Promise<string> {
+  const rows = await ledgerRows(db, `WHERE (?1 OR u.branch = ?2)`, scopeParams(actor), 100_000);
   return csv([
     ['תאריך', 'משתמש', 'סכום', 'סוג', 'מכרז', 'הערה', 'בוצע על ידי'],
     ...rows.map((r) => [r.createdAt, r.userName, r.amount, KIND_HE[r.kind], r.auctionTitle, r.note, r.createdByName]),
   ]);
 }
 
-export async function usersCsv(db: D1Database): Promise<string> {
-  const users = await adminUsers(db);
+export async function usersCsv(db: D1Database, actor: UserRow): Promise<string> {
+  const users = await adminUsers(db, actor);
   return csv([
     ['שם', 'אימייל', 'ענף', 'דרגה', 'סטטוס שירות', 'פטורים (כפי שנכתבו)', 'הרשאה', 'מצב', 'יתרה', 'תורנויות'],
     ...users.map((u) => [u.fullName, u.email, u.branch, u.rank, u.serviceStatus, u.exemptionNote, u.role, u.status, u.balance, u.duties]),

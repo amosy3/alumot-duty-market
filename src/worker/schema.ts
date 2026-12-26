@@ -374,7 +374,17 @@ const V15: string[] = [
 // like every other performer.
 const V16: string[] = [`ALTER TABLE auction_pool ADD COLUMN forced INTEGER NOT NULL DEFAULT 0`];
 
-export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16];
+// v17: every auction belongs to a branch, and that branch's duty officer manages it; NULL = the whole organization,
+// which only admins manage. An existing auction whose pool is all from one branch belongs to that branch; any other
+// (people from several branches, or without one) to the whole organization.
+const V17: string[] = [
+  `ALTER TABLE auctions ADD COLUMN branch TEXT`,
+  `UPDATE auctions SET branch = (SELECT MIN(u.branch) FROM auction_pool p JOIN users u ON u.id = p.user_id WHERE p.auction_id = auctions.id)
+   WHERE (SELECT COUNT(DISTINCT COALESCE(u.branch, '')) FROM auction_pool p JOIN users u ON u.id = p.user_id WHERE p.auction_id = auctions.id) = 1`,
+  `CREATE INDEX IF NOT EXISTS auctions_branch ON auctions(branch)`,
+];
+
+export const MIGRATIONS: string[][] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17];
 
 let ready: Promise<void> | null = null;
 

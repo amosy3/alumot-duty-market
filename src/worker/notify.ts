@@ -360,11 +360,15 @@ async function loadSwap(db: D1Database, row: OutboxRow, siteUrl: string): Promis
   } else if (row.kind === 'swap_declined') {
     recipients = await people(`${select} WHERE u.id = ? AND ${ACTIVE_WITH_EMAIL}`, h.from_user);
   } else {
-    // Done or undone: both sides; staff hear about every completed handover.
+    // Done or undone: both sides. Whoever can undo a completed handover hears about it: the admins, and the duty
+    // officers of the auction's branch (an auction of the whole organization has none).
+    const done = row.kind === 'swap_done';
+    const staff = `OR u.role = 'admin' OR (u.role = 'officer' AND u.branch = (SELECT branch FROM auctions WHERE id = ?3))`;
     recipients = await people(
-      `${select} WHERE ${ACTIVE_WITH_EMAIL} AND (u.id IN (?1, ?2) ${row.kind === 'swap_done' ? `OR u.role IN ('officer', 'admin')` : ''}) ORDER BY u.id`,
+      `${select} WHERE ${ACTIVE_WITH_EMAIL} AND (u.id IN (?1, ?2) ${done ? staff : ''}) ORDER BY u.id`,
       h.from_user,
       h.to_user ?? h.from_user,
+      ...(done ? [h.auction_id] : []),
     );
   }
   if (recipients.length === 0) return { skip: 'אין למי לשלוח' };

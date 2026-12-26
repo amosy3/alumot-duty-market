@@ -13,6 +13,8 @@ const DEFAULT_FILTERS: UserFilters = { branch: '', rank: '', serviceStatus: '', 
 const STATUS_ORDER: UserStatus[] = ['active', 'left', 'rejected'];
 
 const dimOf = (u: AdminUser, d: Dim): string | null => (d === 'status' ? u.status : u[d]);
+/** Written out, so Tailwind keeps them: 3 to 5 filters across on a wide screen. */
+const FILTER_COLS: Record<number, string> = { 3: 'lg:grid-cols-3', 4: 'lg:grid-cols-4', 5: 'lg:grid-cols-5' };
 
 /** Every filter but `skip`: so the number beside an option is how many rows picking it would show. */
 function matches(u: AdminUser, f: UserFilters, skip?: Dim) {
@@ -75,6 +77,9 @@ export function AdminUsers({ me }: { me: Me }) {
   const pick = (patch: Partial<UserFilters>) => setFilters((f) => ({ ...f, ...patch }));
   const facet = { users: listed, filters };
   const isAdmin = me.role === 'admin';
+  // A duty officer sees only their own branch: no branch filter or column.
+  const filterCols = (isAdmin ? 1 : 0) + 3 + (hasInactive ? 1 : 0);
+  const columns = ['שם', ...(isAdmin ? ['ענף'] : []), 'דרגה', 'סטטוס שירות', 'פטורים', 'יתרה', 'תורנויות', 'הרשאה', ''];
 
   const post = (key: string, path: string, body: unknown, msg: string) =>
     run(
@@ -139,6 +144,7 @@ export function AdminUsers({ me }: { me: Me }) {
   return (
     <div className="space-y-8">
       <PageTitle
+        subtitle={isAdmin ? undefined : `האנשים של ענף ${me.branch ?? '—'}, כולל מי שנרשם לענף ומחכה לאישור.`}
         action={
           <Button kind="secondary" busy={busy === 'csv'} onClick={() => void run('csv', () => download('/api/admin/export/users.csv', 'users.csv'))}>
             ייצוא ל-CSV
@@ -159,6 +165,7 @@ export function AdminUsers({ me }: { me: Me }) {
                 u={u}
                 lists={lists}
                 busy={busy}
+                lockBranch={!isAdmin}
                 onApprove={(v) => void post(`approve-${u.id}`, `/api/admin/users/${u.id}/approve`, v, `${v.fullName} אושר וקיבל 100 שיבולים`)}
                 onReject={() => confirm(`לדחות את ${u.fullName}?`) && void post(`reject-${u.id}`, `/api/admin/users/${u.id}/reject`, {}, 'הבקשה נדחתה')}
               />
@@ -179,8 +186,10 @@ export function AdminUsers({ me }: { me: Me }) {
           )
         }
       >
-        <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 ${hasInactive ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
-          <FacetSelect {...facet} dim="branch" all="כל הענפים" order={lists.branches.map((x) => x.value)} onPick={(branch) => pick({ branch })} />
+        <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 ${FILTER_COLS[filterCols]}`}>
+          {isAdmin && (
+            <FacetSelect {...facet} dim="branch" all="כל הענפים" order={lists.branches.map((x) => x.value)} onPick={(branch) => pick({ branch })} />
+          )}
           <FacetSelect {...facet} dim="rank" all="כל הדרגות" order={lists.ranks.map((x) => x.value)} onPick={(rank) => pick({ rank })} />
           <FacetSelect
             {...facet}
@@ -216,7 +225,7 @@ export function AdminUsers({ me }: { me: Me }) {
                   <p className="text-xs text-gray-400">{u.duties} תורנויות</p>
                 </div>
               </div>
-              <p className="text-sm text-gray-600">{[u.branch, u.rank, u.serviceStatus].filter(Boolean).join(' · ')}</p>
+              <p className="text-sm text-gray-600">{[isAdmin ? u.branch : null, u.rank, u.serviceStatus].filter(Boolean).join(' · ')}</p>
               {(u.exemptions.length > 0 || u.exemptionNote) && <div>{exemptionsOf(u, false)}</div>}
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 {u.status !== 'active' && <Badge>{STATUS_LABEL[u.status]}</Badge>}
@@ -232,7 +241,7 @@ export function AdminUsers({ me }: { me: Me }) {
           <table className="w-full min-w-[860px] text-sm">
             <thead className="bg-gray-50 text-gray-500">
               <tr>
-                {['שם', 'ענף', 'דרגה', 'סטטוס שירות', 'פטורים', 'יתרה', 'תורנויות', 'הרשאה', ''].map((h) => (
+                {columns.map((h) => (
                   <th key={h} className="px-2 py-2 text-start font-medium">
                     {h}
                   </th>
@@ -242,7 +251,7 @@ export function AdminUsers({ me }: { me: Me }) {
             <tbody className="divide-y divide-gray-100">
               {shown.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-gray-400">
+                  <td colSpan={columns.length} className="p-6 text-center text-gray-400">
                     אין משתמשים שמתאימים לסינון.
                   </td>
                 </tr>
@@ -256,7 +265,7 @@ export function AdminUsers({ me }: { me: Me }) {
                     </p>
                     {u.status !== 'active' && <Badge>{STATUS_LABEL[u.status]}</Badge>}
                   </td>
-                  <td className="px-2 py-2">{u.branch}</td>
+                  {isAdmin && <td className="px-2 py-2">{u.branch}</td>}
                   <td className="px-2 py-2">{u.rank}</td>
                   <td className="px-2 py-2">{u.serviceStatus}</td>
                   <td className="px-2 py-2">{exemptionsOf(u, true)}</td>
@@ -269,10 +278,10 @@ export function AdminUsers({ me }: { me: Me }) {
             </tbody>
           </table>
         </Card>
-        {!isAdmin && <p className="text-xs text-gray-500">רק מנהל יכול לשנות הרשאות. כל השאר, כולל שמות ופרטים, אפשר לערוך.</p>}
+        {!isAdmin && <p className="text-xs text-gray-500">רק מנהל יכול לשנות הרשאות או להעביר אדם לענף אחר. כל השאר, כולל שמות ופרטים, אפשר לערוך.</p>}
       </Section>
 
-      {editing && <EditUser u={editing} lists={lists} onClose={() => setEditing(null)} onSaved={load} />}
+      {editing && <EditUser u={editing} lists={lists} lockBranch={!isAdmin} onClose={() => setEditing(null)} onSaved={load} />}
       {adjusting && <AdjustBalance u={adjusting} onClose={() => setAdjusting(null)} onSaved={load} />}
     </div>
   );
@@ -306,6 +315,7 @@ function UserFields({
   noteHint,
   typesHint,
   highlight,
+  lockBranch,
 }: {
   v: UserValues;
   onChange: (v: UserValues) => void;
@@ -316,6 +326,8 @@ function UserFields({
   typesHint: string;
   /** The person wrote exemptions: the exemption part stands out, so it gets read before approving. */
   highlight?: boolean;
+  /** A duty officer: moving someone to another branch is for an admin. */
+  lockBranch?: boolean;
 }) {
   const set = (patch: Partial<UserValues>) => onChange({ ...v, ...patch });
   const opts = (items: { value: string }[]) => items.map((i) => ({ value: i.value, label: i.value }));
@@ -326,8 +338,13 @@ function UserFields({
         <Input value={v.fullName} maxLength={80} onChange={(e) => set({ fullName: e.target.value })} />
       </Field>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="ענף">
-          <Select options={opts(lists.branches)} value={v.branch} onChange={(e) => set({ branch: e.target.value })} />
+        <Field label="ענף" hint={lockBranch ? 'רק מנהל משנה ענף' : undefined}>
+          <Select
+            options={opts(lists.branches.some((b) => b.value === v.branch) ? lists.branches : [...lists.branches, { value: v.branch }])}
+            value={v.branch}
+            disabled={lockBranch}
+            onChange={(e) => set({ branch: e.target.value })}
+          />
         </Field>
         <Field label="דרגה">
           <Select options={opts(lists.ranks)} value={v.rank} onChange={(e) => set({ rank: e.target.value })} />
@@ -365,12 +382,14 @@ function PendingCard({
   u,
   lists,
   busy,
+  lockBranch,
   onApprove,
   onReject,
 }: {
   u: AdminUser;
   lists: Lists;
   busy: string | null;
+  lockBranch: boolean;
   onApprove: (v: UserValues) => void;
   onReject: () => void;
 }) {
@@ -392,6 +411,7 @@ function PendingCard({
         noteHint={u.exemptionNote ? 'מה שהמשתמש כתב בהרשמה. אפשר לתקן או להוסיף.' : 'המשתמש לא כתב פטורים. אפשר להוסיף כאן.'}
         typesHint="פטור כללי בלי סוג נשאר בטקסט, ומופיע ליד השם כשבוחרים משתתפים למכרז."
         highlight={!!u.exemptionNote}
+        lockBranch={lockBranch}
       />
       <div className="flex gap-2">
         <Button busy={busy === `approve-${u.id}`} disabled={!v.fullName.trim()} onClick={() => onApprove(v)}>
@@ -405,7 +425,19 @@ function PendingCard({
   );
 }
 
-function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; onClose: () => void; onSaved: () => Promise<void> }) {
+function EditUser({
+  u,
+  lists,
+  lockBranch,
+  onClose,
+  onSaved,
+}: {
+  u: AdminUser;
+  lists: Lists;
+  lockBranch: boolean;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
   const [v, setV] = useState<UserValues>(() => valuesOf(u, true));
   const { busy, run } = useAction();
   return (
@@ -418,6 +450,7 @@ function EditUser({ u, lists, onClose, onSaved }: { u: AdminUser; lists: Lists; 
           types={lists.dutyTypes}
           noteLabel="פטורים, כפי שנכתבו"
           typesHint="שינוי כאן משפיע על מכרזים חדשים בלבד."
+          lockBranch={lockBranch}
         />
         <Button
           busy={busy === 'save'}

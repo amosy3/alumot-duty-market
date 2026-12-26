@@ -35,10 +35,13 @@ export function Button({
   );
 }
 
-export function PageTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
+export function PageTitle({ children, action, subtitle }: { children: ReactNode; action?: ReactNode; subtitle?: ReactNode }) {
   return (
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-2xl font-bold text-gray-900">{children}</h1>
+      <div>
+        <h1 className="text-2xl font-bold text-gray-900">{children}</h1>
+        {subtitle && <p className="mt-1 text-sm text-gray-500">{subtitle}</p>}
+      </div>
       {action}
     </div>
   );

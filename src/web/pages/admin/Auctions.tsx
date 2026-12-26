@@ -49,6 +49,11 @@ export function AdminAuctions({ me }: { me: Me }) {
   return (
     <div className="space-y-5">
       <PageTitle
+        subtitle={
+          me.role === 'admin'
+            ? undefined
+            : `המכרזים של ענף ${me.branch ?? '—'}. מכרזים אחרים שיש בהם אנשים מהענף מוצגים לצפייה בלבד.`
+        }
         action={
           <div className="flex flex-wrap justify-end gap-2">
             <Button kind="secondary" onClick={() => setManaging(true)}>
@@ -60,9 +65,19 @@ export function AdminAuctions({ me }: { me: Me }) {
       >
         ניהול מכרזים
       </PageTitle>
-      {managing && <PoolListsManager lists={poolLists} users={users} meta={lists} onClose={() => setManaging(false)} onSaved={reloadPoolLists} />}
+      {managing && (
+        <PoolListsManager
+          lists={poolLists}
+          users={users}
+          meta={lists}
+          branch={me.role === 'admin' ? null : me.branch}
+          onClose={() => setManaging(false)}
+          onSaved={reloadPoolLists}
+        />
+      )}
       {creating && (
         <NewAuction
+          me={me}
           lists={lists}
           users={users}
           poolLists={poolLists}
@@ -223,6 +238,7 @@ function EditBid({ a, p, onClose, onSaved }: { a: AdminAuction; p: PoolEntry; on
 // ------------------------------------------------------------------ new auction
 
 function NewAuction({
+  me,
   lists,
   users,
   poolLists,
@@ -231,6 +247,7 @@ function NewAuction({
   onCancel,
   onCreated,
 }: {
+  me: Me;
   lists: Lists;
   users: AdminUser[];
   poolLists: PoolList[];
@@ -253,7 +270,16 @@ function NewAuction({
   const defaultPrice = (t?: { openingPrice: number | null }) => (t?.openingPrice === null || t?.openingPrice === undefined ? '' : String(t.openingPrice));
   const [openingPrice, setOpeningPrice] = useState(() => defaultPrice(types[0]));
   const priceValid = /^\d+$/.test(openingPrice.trim());
-  const people = useMemo(() => toPeople(users, dutyTypeId), [users, dutyTypeId]);
+  // An admin picks the auction's branch ('' = the whole organization), and only its people can be picked. A duty
+  // officer's auctions are in their own branch, and they only see its people anyway.
+  const admin = me.role === 'admin';
+  const [branch, setBranch] = useState('');
+  const branchOptions = useMemo(() => {
+    const known = lists.branches.map((b) => b.value);
+    const more = [...new Set(users.map((u) => u.branch).filter((b): b is string => !!b && !known.includes(b)))];
+    return [{ value: '', label: 'כלל הארגון' }, ...[...known, ...more].map((b) => ({ value: b, label: `ענף ${b}` }))];
+  }, [lists.branches, users]);
+  const people = useMemo(() => toPeople(admin && branch ? users.filter((u) => u.branch === branch) : users, dutyTypeId), [admin, branch, users, dutyTypeId]);
   const [allowExempt, setAllowExempt] = useState(false);
   const [noWin, setNoWin] = useState<Set<number>>(new Set());
   const [seatsText, setSeatsText] = useState('1');
@@ -279,6 +305,7 @@ function NewAuction({
   const publish = () =>
     run('publish', async () => {
       const r = await api<{ id: string; forced: boolean }>('POST', '/api/admin/auctions', {
+        ...(admin ? { branch: branch || null } : {}),
         dutyTypeId,
         title: title || type?.name,
         description,
@@ -314,7 +341,7 @@ function NewAuction({
           label="מחיר פתיחה (שיבולים)"
           hint={`הסכום המקסימלי שאפשר להציע. ${
             type?.openingPrice === null || type?.openingPrice === undefined
-              ? 'לסוג הזה אין מחיר ברירת מחדל. אפשר לקבוע אחד במסך ההגדרות.'
+              ? 'לסוג הזה אין מחיר ברירת מחדל. מנהל יכול לקבוע אחד במסך ההגדרות.'
               : openingPrice.trim() === String(type.openingPrice)
                 ? 'ברירת המחדל של הסוג. שינוי כאן חל רק על המכרז הזה.'
                 : `ברירת המחדל של הסוג: ${fmtNum(type.openingPrice)}. השינוי חל רק על המכרז הזה.`
@@ -358,6 +385,30 @@ function NewAuction({
           <Input type="datetime-local" required value={deadline} onChange={(e) => setDeadline(e.target.value)} />
         </Field>
       </div>
+
+      {admin ? (
+        <Field
+          label="ענף המכרז"
+          hint={
+            branch
+              ? `אחראי התורנויות של ענף ${branch} ינהל אותו, ואפשר לצרף רק אנשים מהענף.`
+              : 'מכרז לכמה ענפים: רק מנהל מנהל אותו, ואחראי התורנויות רואים אותו בלי לשנות, אם יש בו אנשים שלהם.'
+          }
+        >
+          <div className="sm:max-w-xs">
+            <Select
+              value={branch}
+              onChange={(e) => {
+                setBranch(e.target.value);
+                setAllowExempt(false);
+              }}
+              options={branchOptions}
+            />
+          </div>
+        </Field>
+      ) : (
+        <p className="text-sm text-gray-600">המכרז ייפתח בענף {me.branch}, ואפשר לצרף אליו רק אנשים מהענף.</p>
+      )}
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -450,6 +501,8 @@ function AuctionCard({
   const able = a.pool.filter((p) => !p.noWin && !p.forced);
   const allBid = able.every((p) => p.hasBid) && (able.length > 0 || forced.length > 0);
   const several = a.seatsWanted > 1;
+  // False: a duty officer sees it only because people of theirs are in it. Then it is read only, and lists only them.
+  const manage = a.canManage;
   const winningNow = able
     .filter((p) => p.bid !== null)
     .map((p) => p.bid as number)
@@ -496,6 +549,7 @@ function AuctionCard({
           <h3 className="text-lg font-semibold">{a.title}</h3>
           <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500">
             <Badge>{a.dutyTypeName}</Badge>
+            {(me.role === 'admin' || !manage) && <Badge tone={a.branch ? 'gray' : 'blue'}>{a.branch ? `ענף ${a.branch}` : 'כלל הארגון'}</Badge>}
             {several && <Badge tone="green">{a.seatsWanted} זוכים</Badge>}
             {a.dutyStart && <span>ביצוע: {fmtRange(a.dutyStart, a.dutyEnd)}</span>}
             {a.openingPrice !== null && <span>מחיר פתיחה (מקסימום): {fmtNum(a.openingPrice)}</span>}
@@ -512,8 +566,18 @@ function AuctionCard({
         )}
       </div>
       {a.description && <p className="whitespace-pre-line text-sm text-gray-600">{a.description}</p>}
+      {!manage && (
+        <p className="rounded-xl bg-sky-50 px-3 py-2 text-sm text-sky-900">
+          לצפייה בלבד: {a.branch === null ? 'מכרז של כלל הארגון, ומנהל מנהל אותו.' : `מכרז של ענף ${a.branch}, והאחראי שלו מנהל אותו.`} מוצגים רק
+          האנשים מהענף שלך.
+        </p>
+      )}
 
-      {a.status === 'open' ? (
+      {a.status === 'open' && !manage ? (
+        <p className="text-sm">
+          הצעה נמוכה: <b>{a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · מועד אחרון {fmtDateTime(a.deadline)}
+        </p>
+      ) : a.status === 'open' ? (
         <p className="text-sm">
           {several ? 'הצעות זוכות כרגע' : 'הצעה נמוכה'}:{' '}
           <b>{several ? (winningNow.length ? winningNow.map((v) => fmtNum(v)).join(' · ') : 'אין') : a.lowest === null ? 'אין' : fmtNum(a.lowest)}</b> · הגישו{' '}
@@ -567,6 +631,7 @@ function AuctionCard({
         <Handovers
           a={a}
           busy={busy}
+          readOnly={!manage}
           onUndo={(h) =>
             confirm(`לבטל את ההעברה מ${h.fromName} ל${h.toName}? התורנות וכל השיבולים שעברו יחזרו.`) &&
             void act(`undo-${h.id}`, `/api/admin/handovers/${h.id}/undo`, undefined, 'ההעברה בוטלה')
@@ -576,7 +641,9 @@ function AuctionCard({
       )}
 
       <details className="rounded-xl bg-gray-50 px-3 py-2 text-sm">
-        <summary className="cursor-pointer text-gray-600">פוטנציאל ({a.pool.length})</summary>
+        <summary className="cursor-pointer text-gray-600">
+          {manage ? `פוטנציאל (${a.pool.length})` : `האנשים שלך בפוטנציאל (${a.pool.length} מתוך ${a.poolSize})`}
+        </summary>
         <ul className="mt-2 grid gap-1 sm:grid-cols-2">
           {sortedPool.map((p) => (
             <li key={p.userId} className="flex flex-wrap items-center gap-2">
@@ -588,7 +655,7 @@ function AuctionCard({
                   {p.source === 'auto' && ' · אוטו'}
                 </span>
               )}
-              {a.status === 'open' && p.bid !== null && (
+              {manage && a.status === 'open' && p.bid !== null && (
                 <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setBidOf(p)}>
                   עריכה
                 </button>
@@ -599,7 +666,7 @@ function AuctionCard({
               {p.noWin && (p.noWinNote || p.noWinByName) && (
                 <span className="text-xs text-gray-500">{[p.noWinNote, p.noWinByName && `סימן: ${p.noWinByName}`].filter(Boolean).join(' · ')}</span>
               )}
-              {a.status === 'open' && p.noWin && (
+              {manage && a.status === 'open' && p.noWin && (
                 <button type="button" className="text-xs text-emerald-700 underline" disabled={busy === `unmark-${p.userId}`} onClick={() => unmark(p)}>
                   ביטול הסימון
                 </button>
@@ -608,7 +675,7 @@ function AuctionCard({
             </li>
           ))}
         </ul>
-        {a.status === 'open' && (
+        {manage && a.status === 'open' && (
           <button type="button" className="mt-2 text-sm text-emerald-700 underline" onClick={() => setMarking(true)}>
             סימון מי שלא יכול לזכות
           </button>
@@ -637,52 +704,54 @@ function AuctionCard({
 
       <p className="text-xs text-gray-400">נפתח על ידי {a.createdByName ?? '—'} · {fmtDateTime(a.createdAt)}</p>
 
-      <div className="flex flex-wrap gap-2">
-        {a.status === 'open' && (
-          <>
-            <Button
-              kind="secondary"
-              onClick={() =>
-                navigator.clipboard
-                  .writeText(whatsappText(a))
-                  .then(() => toast('ההודעה הועתקה. אפשר להדביק בווטסאפ.'))
-                  .catch(() => toast('ההעתקה נכשלה', 'error'))
-              }
-            >
-              העתקת הודעה לווטסאפ
-            </Button>
-            <Button kind="secondary" onClick={() => setEditing(true)}>
-              עריכת פוטנציאל
-            </Button>
-            <Button
-              kind="secondary"
-              disabled={!allBid}
-              title={allBid ? '' : 'אפשר לסגור מוקדם רק אחרי שכל מי שיכול לזכות הגיש'}
-              busy={busy === 'close'}
-              onClick={() => confirm('לסגור את המכרז עכשיו?') && void act('close', `/api/admin/auctions/${a.id}/close`, undefined, 'המכרז נסגר')}
-            >
-              סגירה עכשיו
-            </Button>
-            <Button
-              kind="danger"
-              busy={busy === 'cancel'}
-              onClick={() => confirm('לבטל את המכרז? לא יהיו העברות.') && void act('cancel', `/api/admin/auctions/${a.id}/cancel`, undefined, 'המכרז בוטל')}
-            >
-              ביטול מכרז
-            </Button>
-          </>
-        )}
-        {a.status === 'closed' && (
-          <>
-            <Button kind="secondary" onClick={() => setReassigning(true)}>
-              העברה למישהו אחר
-            </Button>
-            <Button kind="danger" onClick={() => setVoiding(true)}>
-              ביטול תוצאה
-            </Button>
-          </>
-        )}
-      </div>
+      {manage && (
+        <div className="flex flex-wrap gap-2">
+          {a.status === 'open' && (
+            <>
+              <Button
+                kind="secondary"
+                onClick={() =>
+                  navigator.clipboard
+                    .writeText(whatsappText(a))
+                    .then(() => toast('ההודעה הועתקה. אפשר להדביק בווטסאפ.'))
+                    .catch(() => toast('ההעתקה נכשלה', 'error'))
+                }
+              >
+                העתקת הודעה לווטסאפ
+              </Button>
+              <Button kind="secondary" onClick={() => setEditing(true)}>
+                עריכת פוטנציאל
+              </Button>
+              <Button
+                kind="secondary"
+                disabled={!allBid}
+                title={allBid ? '' : 'אפשר לסגור מוקדם רק אחרי שכל מי שיכול לזכות הגיש'}
+                busy={busy === 'close'}
+                onClick={() => confirm('לסגור את המכרז עכשיו?') && void act('close', `/api/admin/auctions/${a.id}/close`, undefined, 'המכרז נסגר')}
+              >
+                סגירה עכשיו
+              </Button>
+              <Button
+                kind="danger"
+                busy={busy === 'cancel'}
+                onClick={() => confirm('לבטל את המכרז? לא יהיו העברות.') && void act('cancel', `/api/admin/auctions/${a.id}/cancel`, undefined, 'המכרז בוטל')}
+              >
+                ביטול מכרז
+              </Button>
+            </>
+          )}
+          {a.status === 'closed' && (
+            <>
+              <Button kind="secondary" onClick={() => setReassigning(true)}>
+                העברה למישהו אחר
+              </Button>
+              <Button kind="danger" onClick={() => setVoiding(true)}>
+                ביטול תוצאה
+              </Button>
+            </>
+          )}
+        </div>
+      )}
 
       {editing && (
         <EditPool
@@ -699,6 +768,7 @@ function AuctionCard({
         <ReassignDialog
           a={a}
           users={users}
+          inBranch={me.role !== 'admin'}
           busy={busy === 'reassign'}
           onClose={() => setReassigning(false)}
           onConfirm={(userId, seat) =>
@@ -795,13 +865,14 @@ function EditPool({
   const [selected, setSelected] = useState<Set<number>>(() => new Set(a.pool.map((p) => p.userId)));
   const { busy, run } = useAction();
   const people = useMemo(() => {
-    const ps = toPeople(users, a.dutyTypeId);
+    // An auction of a branch takes people of that branch only.
+    const ps = toPeople(a.branch ? users.filter((u) => u.branch === a.branch) : users, a.dutyTypeId);
     // Someone in the pool who is no longer active still shows, so they can be taken out.
     for (const p of a.pool)
       if (!ps.some((x) => x.id === p.userId))
         ps.push({ id: p.userId, name: p.name, branch: p.branch, rank: null, serviceStatus: null, exempt: false, bankrupt: false, note: '' });
     return ps;
-  }, [users, a.pool, a.dutyTypeId]);
+  }, [users, a.pool, a.dutyTypeId, a.branch]);
   const add = [...selected].filter((id) => !original.has(id));
   const remove = [...original].filter((id) => !selected.has(id));
   const losingBids = a.pool.filter((p) => remove.includes(p.userId) && p.hasBid).length;
@@ -888,8 +959,20 @@ function handoverText(h: HandoverView, several: boolean): string {
   return `${h.byStaff ? 'העברת אחראי: ' : ''}מ${h.fromName} ל${h.toName} (${money})`;
 }
 
-/** Every handover of a duty, newest first. The latest completed one can be undone. */
-function Handovers({ a, busy, onUndo, onCancel }: { a: AdminAuction; busy: string | null; onUndo: (h: HandoverView) => void; onCancel: (h: HandoverView) => void }) {
+/** Every handover of a duty, newest first. The latest completed one can be undone, by whoever manages the auction. */
+function Handovers({
+  a,
+  busy,
+  readOnly,
+  onUndo,
+  onCancel,
+}: {
+  a: AdminAuction;
+  busy: string | null;
+  readOnly: boolean;
+  onUndo: (h: HandoverView) => void;
+  onCancel: (h: HandoverView) => void;
+}) {
   return (
     <div className="space-y-1.5 rounded-xl bg-gray-50 px-3 py-2 text-sm">
       <p className="text-gray-600">העברות</p>
@@ -901,12 +984,12 @@ function Handovers({ a, busy, onUndo, onCancel }: { a: AdminAuction; busy: strin
           </span>
           <span className="flex items-center gap-1">
             <Badge tone={HANDOVER_STATUS[h.status].tone}>{h.status === 'open' && h.targetId ? 'מחכה לתשובה' : HANDOVER_STATUS[h.status].label}</Badge>
-            {h.status === 'open' && (
+            {!readOnly && h.status === 'open' && (
               <Button size="sm" kind="ghost" busy={busy === `cancel-${h.id}`} onClick={() => onCancel(h)}>
                 ביטול
               </Button>
             )}
-            {h.status === 'done' && a.status === 'closed' && h.toId === a.seats.find((s) => s.seat === h.seat)?.holderId && (
+            {!readOnly && h.status === 'done' && a.status === 'closed' && h.toId === a.seats.find((s) => s.seat === h.seat)?.holderId && (
               <Button size="sm" kind="danger" busy={busy === `undo-${h.id}`} onClick={() => onUndo(h)}>
                 ביטול ההעברה
               </Button>
@@ -921,12 +1004,15 @@ function Handovers({ a, busy, onUndo, onCancel }: { a: AdminAuction; busy: strin
 function ReassignDialog({
   a,
   users,
+  inBranch,
   busy,
   onClose,
   onConfirm,
 }: {
   a: AdminAuction;
   users: AdminUser[];
+  /** A duty officer: only people of their branch are offered. */
+  inBranch: boolean;
   busy: boolean;
   onClose: () => void;
   onConfirm: (userId: number, seat: number) => void;
@@ -959,7 +1045,7 @@ function ReassignDialog({
         )}
         <p className="text-sm text-gray-600">
           התורנות עוברת מ{seat.holderName} עם המחיר שלה: {fmtNum(seat.price)} שיבולים יעברו מ{seat.holderName} למי שתבחר. שניהם יקבלו מייל,
-          והפעולה תירשם ביומן עם השם שלך. אפשר לבחור כל משתמש פעיל, גם מחוץ לפוטנציאל.
+          והפעולה תירשם ביומן עם השם שלך. אפשר לבחור כל משתמש פעיל{inBranch ? ' מהענף' : ''}, גם מחוץ לפוטנציאל.
         </p>
         <Field label="למי">
           <Select value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="בחירה" options={options} />
